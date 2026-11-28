@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Modern Settings Overlay**: Quick-access settings modal (`Ctrl+,`) with inline field editing, graphical animated toggles, volume sliders, and connected microphone pickers.
 
 ### Changed
+- **Instant Text Expansions**: Single-line plain text snippets up to 500 characters on Windows expand directly without touching the clipboard, and clipboard paste avoids extra idle waits and redundant writes.
 - **Performance**: The daemon now uses noticeably less idle CPU and memory while typing, recording voice, and syncing.
 - **Voice Gateway Architecture**: Routed voice dictation through an authenticated cloud gateway, eliminating manual API key configuration.
 - **Shell and Network Simplification**: Replaced language-specific script tags with native shell execution and synchronous local network IP resolution.
@@ -64,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Voice Trigger Slot Syntax**: Voice slot placeholders now require the output-variable `$` prefix (e.g. `--voice "say hi to [$person]"`); bare `[person]` slots are rejected.
 
 ### Removed
+- **Early-Alpha Migration Code**: Dropped legacy name cleanups, automatic database column migrations, and pre-alias export fallbacks.
 - **Legacy Directive Syntax**: Eliminated legacy parenthesized directive syntax and bare variable tags in favor of unified space-separated commands and assigned dynamic variables.
 - **Voice BYOK Configuration**: Removed manual API key settings and local environment lookups for voice dictation.
 - **Feature Toggles**: Removed configuration toggles for clipboard history, script execution, inline assist features, and developer hyperparameters.
@@ -94,7 +96,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-Device Stats Sync**: Prevent runaway expansion count inflation across multiple synchronized devices.
 - **Logging Performance**: Eliminated high-frequency log pollution during fullscreen applications and idle timers.
 - **Cloud Sync Recovery**: Automatically recover from rejected cloud sync payloads to prevent synchronization lockups.
-- **Database Self-Healing**: Automatically migrate legacy database schemas on startup to prevent dashboard and statistics errors.
 - **Audio Capture Stability**: Prevent transient audio buffer hiccups from disconnecting the voice input stream.
 - **Logout Sync Accuracy**: Eliminate phantom sync retries on logout when local changes are already synchronized.
 - **Trigger Sync Backfill**: Automatically enqueue existing and imported triggers into sync outbox to guarantee complete cloud synchronization.
