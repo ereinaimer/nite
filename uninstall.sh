@@ -75,7 +75,6 @@ clean_profile() {
     if [ -f "$profile" ]; then
         temp_file=$(mktemp)
         grep -v -F "export PATH=\"$INSTALL_DIR:\$PATH\"" "$profile" | \
-        grep -v -E "alias[[:space:]]+tau(=|[[:space:]])" | \
         grep -v -F "fish_add_path \"$INSTALL_DIR\"" | \
         grep -v -F "set path = ( \$path \"$INSTALL_DIR\" )" > "$temp_file" || true
         cat "$temp_file" > "$profile"

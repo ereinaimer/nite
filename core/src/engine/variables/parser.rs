@@ -386,30 +386,27 @@ mod tests {
 
     #[test]
     fn test_parse_tokens_positional() {
-        let tokens = vec!["ereinaimer".to_string(), "taurine".to_string()];
+        let tokens = vec!["ereinaimer".to_string(), "nite".to_string()];
         let map = parse_tokens(&tokens);
-        assert_eq!(map.positional, vec!["ereinaimer", "taurine"]);
+        assert_eq!(map.positional, vec!["ereinaimer", "nite"]);
         assert!(map.named.is_empty());
     }
 
     #[test]
     fn test_parse_tokens_named() {
-        let tokens = vec![
-            "username=ereinaimer".to_string(),
-            "repo=taurine".to_string(),
-        ];
+        let tokens = vec!["username=ereinaimer".to_string(), "repo=nite".to_string()];
         let map = parse_tokens(&tokens);
         assert_eq!(map.named.get("username").unwrap(), "ereinaimer");
-        assert_eq!(map.named.get("repo").unwrap(), "taurine");
+        assert_eq!(map.named.get("repo").unwrap(), "nite");
         assert!(map.positional.is_empty());
     }
 
     #[test]
     fn test_parse_tokens_quoted_values() {
-        let tokens = vec!["name=\"John Doe\"".to_string(), "repo=taurine".to_string()];
+        let tokens = vec!["name=\"John Doe\"".to_string(), "repo=nite".to_string()];
         let map = parse_tokens(&tokens);
         assert_eq!(map.named.get("name").unwrap(), "John Doe");
-        assert_eq!(map.named.get("repo").unwrap(), "taurine");
+        assert_eq!(map.named.get("repo").unwrap(), "nite");
         assert!(map.positional.is_empty());
     }
 
@@ -429,13 +426,10 @@ mod tests {
 
     #[test]
     fn test_parse_tokens_single_quoted() {
-        let tokens = vec![
-            "name='Neil Armstrong'".to_string(),
-            "repo=taurine".to_string(),
-        ];
+        let tokens = vec!["name='Neil Armstrong'".to_string(), "repo=nite".to_string()];
         let map = parse_tokens(&tokens);
         assert_eq!(map.named.get("name").unwrap(), "Neil Armstrong");
-        assert_eq!(map.named.get("repo").unwrap(), "taurine");
+        assert_eq!(map.named.get("repo").unwrap(), "nite");
         assert!(map.positional.is_empty());
     }
 
@@ -475,12 +469,12 @@ mod tests {
         fn parse_tokens_strips_outer_quotes_from_whole_named_pair() {
             let tokens = vec![
                 "\"name=Neil Armstrong\"".to_string(),
-                "'repo=taurine'".to_string(),
+                "'repo=nite'".to_string(),
             ];
             let map = parse_tokens(&tokens);
 
             assert_eq!(map.named.get("name").unwrap(), "Neil Armstrong");
-            assert_eq!(map.named.get("repo").unwrap(), "taurine");
+            assert_eq!(map.named.get("repo").unwrap(), "nite");
         }
 
         #[test]

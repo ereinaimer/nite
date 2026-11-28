@@ -265,43 +265,6 @@ pub fn execute(
     Ok(())
 }
 
-/// Compatibility for the pre-alias call shape (single trigger + explicit
-/// type); forwards to `execute`. Kept so existing callers keep compiling.
-#[allow(clippy::too_many_arguments)]
-pub fn execute_with_trigger_type(
-    trigger: String,
-    trigger_type: TriggerType,
-    content: Option<String>,
-    file_path: Option<PathBuf>,
-    lang: Option<ScriptInterpreter>,
-    mode: ScriptBehavior,
-    os: String,
-    include_apps: Option<String>,
-    exclude_apps: Option<String>,
-    _tags: Option<Vec<String>>,
-    _name: Option<String>,
-    _description: Option<String>,
-    auto_case: bool,
-    _json: bool,
-) -> nite_core::error::Result<()> {
-    let trigger = if auto_case && !matches!(trigger_type, TriggerType::Regex) {
-        trigger.to_lowercase()
-    } else {
-        trigger
-    };
-    execute(
-        trigger,
-        matches!(trigger_type, TriggerType::Hotkey),
-        content,
-        file_path,
-        lang,
-        mode,
-        os,
-        include_apps,
-        exclude_apps,
-    )
-}
-
 fn read_script_file(path: &PathBuf) -> nite_core::error::Result<String> {
     if !path.exists() {
         let diag = nite_core::diagnostic::Diagnostic::problem(format!(

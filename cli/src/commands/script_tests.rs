@@ -1,5 +1,5 @@
 use super::script::*;
-use nite_core::db::crud::TriggerType;
+use crate::args::{AddArgs, AddSubcommand, ScriptBehaviorCli, ScriptInterpreterCli, TargetOsCli};
 use nite_core::db::crud::{InvocationType, find_parent_by_invocation};
 use nite_core::engine::shell::{ScriptBehavior, ScriptInterpreter};
 use std::path::Path;
@@ -126,20 +126,37 @@ fn script_auto_case_does_not_lowercase_regex() {
     init_tracing_for_tests();
 
     with_test_db(|db_path| {
-        execute_with_trigger_type(
-            "['A-Z']".to_string(),
-            TriggerType::Regex,
-            Some("echo hi".to_string()),
-            None,
-            Some(ScriptInterpreter::Bash),
-            ScriptBehavior::Inline,
-            "all".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            true,
+        execute_args(
+            AddArgs {
+                sub: Some(AddSubcommand::Script {
+                    positional: vec!["echo hi".to_string()],
+                    hotkey: Vec::new(),
+                    regex: vec!["['A-Z']".to_string()],
+                    voice: Vec::new(),
+                    yes: false,
+                    file: None,
+                    lang: Some(ScriptInterpreterCli::Bash),
+                    mode: ScriptBehaviorCli::Inline,
+                    os: TargetOsCli::All,
+                    include_apps: None,
+                    exclude_apps: None,
+                    tag: None,
+                    description: None,
+                    auto_case: true,
+                    workspace: None,
+                }),
+                positional: Vec::new(),
+                hotkey: Vec::new(),
+                regex: Vec::new(),
+                voice: Vec::new(),
+                include_apps: None,
+                exclude_apps: None,
+                os: TargetOsCli::All,
+                tag: None,
+                description: None,
+                auto_case: false,
+                workspace: None,
+            },
             false,
         )
         .unwrap();

@@ -63,18 +63,18 @@ fn test_extract_placeholders_trims_inner_whitespace() {
 fn test_interpolate_positional() {
     let mut args = ArgMap::default();
     args.positional.push("ereinaimer".to_string());
-    args.positional.push("taurine".to_string());
+    args.positional.push("nite".to_string());
 
     let tpl = "https://github.com/[$org=\"org\"]/[$repo=\"repo\"]";
     assert_eq!(
         interpolate(tpl, &args),
-        "https://github.com/ereinaimer/taurine"
+        "https://github.com/ereinaimer/nite"
     );
 
     let tpl_regex_captures = "https://github.com/[$1]/[$2]";
     assert_eq!(
         interpolate(tpl_regex_captures, &args),
-        "https://github.com/ereinaimer/taurine"
+        "https://github.com/ereinaimer/nite"
     );
 }
 
@@ -83,20 +83,20 @@ fn test_interpolate_named() {
     let tpl = "https://github.com/[$user=\"user\"]/[$repo=\"repo\"]";
     let mut args = ArgMap::default();
     args.positional.push("ereinaimer".to_string());
-    args.named.insert("repo".to_string(), "taurine".to_string());
+    args.named.insert("repo".to_string(), "nite".to_string());
     assert_eq!(
         interpolate(tpl, &args),
-        "https://github.com/ereinaimer/taurine"
+        "https://github.com/ereinaimer/nite"
     );
 }
 
 #[test]
 fn test_interpolate_defaults() {
     let args = ArgMap::default();
-    let tpl = "https://github.com/[$username=\"ereinaimer\"]/[$repo=\"taurine\"]";
+    let tpl = "https://github.com/[$username=\"ereinaimer\"]/[$repo=\"nite\"]";
     assert_eq!(
         interpolate(tpl, &args),
-        "https://github.com/ereinaimer/taurine"
+        "https://github.com/ereinaimer/nite"
     );
 }
 
@@ -525,12 +525,12 @@ mod compatibility_interpolation_tests {
         let mut args = ArgMap::default();
         args.named
             .insert("name".to_string(), "ereinaimer".to_string());
-        args.positional.push("taurine".to_string());
+        args.positional.push("nite".to_string());
 
-        // The bare positional "taurine" fills [$repo] in template order
+        // The bare positional "nite" fills [$repo] in template order
         assert_eq!(
             interpolate("[$name=\"\"] / [$repo=\"default\"]", &args),
-            "ereinaimer / taurine"
+            "ereinaimer / nite"
         );
     }
 

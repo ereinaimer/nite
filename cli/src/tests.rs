@@ -298,10 +298,6 @@ fn powershell_completions_generate_for_nite() {
         text.contains("-CommandName 'nite'"),
         "expected registration for nite, got: {text}"
     );
-    assert!(
-        !text.contains("-CommandName 'tau'"),
-        "did not expect registration for tau, got: {text}"
-    );
 
     let lines: Vec<_> = text.lines().collect();
     let first_registration = lines
@@ -327,10 +323,6 @@ fn zsh_completions_generate_for_nite() {
     let text = String::from_utf8(out).expect("completions should be valid utf-8");
     let first_line = text.lines().next().expect("script should not be empty");
     assert_eq!(first_line, "#compdef nite");
-    assert!(
-        !text.contains("compdef _tau tau"),
-        "did not expect _tau registration, got: {text}"
-    );
 }
 
 #[test]
@@ -344,7 +336,6 @@ fn bash_completions_generate_for_nite() {
         text.contains("_nite() {") || text.contains("nite"),
         "expected nite completion, got: {text}"
     );
-    assert!(!text.contains("_tau() {"));
 }
 
 #[test]
@@ -358,7 +349,6 @@ fn fish_completions_generate_for_nite() {
         text.contains("complete -c nite "),
         "expected complete -c nite, got: {text}"
     );
-    assert!(!text.contains("complete -c tau "));
 }
 
 #[test]
@@ -372,7 +362,6 @@ fn elvish_completions_generate_for_nite() {
         text.contains("arg-completer[nite] = "),
         "expected arg-completer[nite], got: {text}"
     );
-    assert!(!text.contains("arg-completer[tau] = "));
 }
 
 #[test]
@@ -1171,17 +1160,4 @@ fn test_sync_command_automatically_enqueues_and_pushes_untracked_triggers() {
         std::env::remove_var("NITE_DATA_DIR");
         std::env::remove_var("NITE_SUPABASE_URL");
     }
-}
-
-#[test]
-fn test_cli_help_does_not_contain_taurine() {
-    use clap::CommandFactory;
-    let mut cmd = crate::args::Cli::command();
-    let mut help_buf = Vec::new();
-    cmd.write_help(&mut help_buf).unwrap();
-    let help_str = String::from_utf8_lossy(&help_buf);
-    assert!(
-        !help_str.contains("Taurine"),
-        "CLI help must not mention Taurine"
-    );
 }

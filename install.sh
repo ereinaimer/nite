@@ -427,8 +427,8 @@ if [ -x "$INSTALL_DIR/nite" ]; then
     LOCAL_VERSION=$("$INSTALL_DIR/nite" --version 2>/dev/null | awk '{print $2}') || true
     if [ -n "$LOCAL_VERSION" ]; then
         # Try fetching manifest silently to check if up to date
-        if curl -fsSL -H 'Accept: application/vnd.github+json' --max-time 10 https://api.github.com/repos/ereinaimer/taurine/releases -o "$TMP_DIR/releases.json" >/dev/null 2>&1; then
-            RELEASE_URL=$(grep -o '"url"[[:space:]]*:[[:space:]]*"https://api.github.com/repos/ereinaimer/taurine/releases/[0-9]*"' "$TMP_DIR/releases.json" | head -n 1 | cut -d'"' -f4)
+        if curl -fsSL -H 'Accept: application/vnd.github+json' --max-time 10 https://api.github.com/repos/ereinaimer/nite/releases -o "$TMP_DIR/releases.json" >/dev/null 2>&1; then
+            RELEASE_URL=$(grep -o '"url"[[:space:]]*:[[:space:]]*"https://api.github.com/repos/ereinaimer/nite/releases/[0-9]*"' "$TMP_DIR/releases.json" | head -n 1 | cut -d'"' -f4)
             if [ -n "$RELEASE_URL" ]; then
                 if curl -fsSL -H 'Accept: application/vnd.github+json' --max-time 10 "$RELEASE_URL" -o "$TMP_DIR/release.json" >/dev/null 2>&1; then
                     MANIFEST_ASSET_URL=$(grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*manifest\.json"' "$TMP_DIR/release.json" | head -n 1 | cut -d'"' -f4)
@@ -459,9 +459,9 @@ if [ -z "$VERSION" ] || [ -z "$URL" ]; then
     invoke_with_retry "Fetching release manifest" "
         set -e
         curl -fsSL -H 'Accept: application/vnd.github+json' --max-time 10 \
-            https://api.github.com/repos/ereinaimer/taurine/releases \
+            https://api.github.com/repos/ereinaimer/nite/releases \
             -o \"$TMP_DIR/releases.json\"
-        RELEASE_URL=\$(grep -o '\"url\"[[:space:]]*:[[:space:]]*\"https://api.github.com/repos/ereinaimer/taurine/releases/[0-9]*\"' \"$TMP_DIR/releases.json\" | head -n 1 | cut -d'\"' -f4)
+        RELEASE_URL=\$(grep -o '\"url\"[[:space:]]*:[[:space:]]*\"https://api.github.com/repos/ereinaimer/nite/releases/[0-9]*\"' \"$TMP_DIR/releases.json\" | head -n 1 | cut -d'\"' -f4)
         [ -n \"\$RELEASE_URL\" ]
         curl -fsSL -H 'Accept: application/vnd.github+json' --max-time 10 \"\$RELEASE_URL\" \
             -o \"$TMP_DIR/release.json\"
@@ -523,7 +523,7 @@ if [ "$IS_INSTALLED" = false ]; then
 
     # Download the uninstaller before reporting a successful installation.
     UNINSTALL_SCRIPT="$INSTALL_DIR/uninstall.sh"
-    if ! curl -fsSL --max-time 30 "https://raw.githubusercontent.com/ereinaimer/taurine/main/uninstall.sh" -o "$UNINSTALL_SCRIPT" >/dev/null 2>&1; then
+    if ! curl -fsSL --max-time 30 "https://raw.githubusercontent.com/ereinaimer/nite/main/uninstall.sh" -o "$UNINSTALL_SCRIPT" >/dev/null 2>&1; then
         rm -f "$UNINSTALL_SCRIPT"
         echo "Error: Failed to download the Nite uninstaller script." >&2
         exit 1

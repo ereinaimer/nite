@@ -12,7 +12,7 @@ version = "1.0.0-alpha.19"
 edition = "2024"
 authors = ["ereinaimer"]
 description = "a fast and easy to use text expander"
-repository = "https://github.com/ereinaimer/taurine"
+repository = "https://github.com/ereinaimer/nite"
 license-file = "LICENSE"
 publish = false
 

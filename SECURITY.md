@@ -15,7 +15,7 @@ We take the security of Nite seriously. If you discover a security vulnerability
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, please report them by creating a [Private Vulnerability Report](https://github.com/ereinaimer/taurine/security/advisories/new) in this repository.
+Instead, please report them by creating a [Private Vulnerability Report](https://github.com/ereinaimer/nite/security/advisories/new) in this repository.
 
 Please include the following information in your report if possible:
 

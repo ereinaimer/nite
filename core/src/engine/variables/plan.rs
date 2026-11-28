@@ -842,14 +842,14 @@ mod tests {
     fn test_compile_and_evaluate_positional_args() {
         let mut args = ArgMap::default();
         args.positional.push("ereinaimer".to_string());
-        args.positional.push("taurine".to_string());
+        args.positional.push("nite".to_string());
 
         let plan = ExecutionPlan::compile("https://github.com/[$org=\"org\"]/[$repo=\"repo\"]");
         let expansion = plan.evaluate(&args, None, ExpansionOrigin::User);
         assert_eq!(
             expansion.steps,
             vec![ExpansionStep::Text(
-                "https://github.com/ereinaimer/taurine".to_string()
+                "https://github.com/ereinaimer/nite".to_string()
             )]
         );
     }

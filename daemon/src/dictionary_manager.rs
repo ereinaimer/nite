@@ -6,7 +6,7 @@ use tracing::{debug, error, info};
 pub async fn check_and_update_dictionary() {
     let file_name = "dictionary_lite.db";
     let default_url =
-        "https://raw.githubusercontent.com/ereinaimer/taurine/dict/dictionary_lite.db.zst";
+        "https://raw.githubusercontent.com/ereinaimer/nite/dict/dictionary_lite.db.zst";
     let url =
         nite_core::paths::dev_env_var("NITE_DICT_URL").unwrap_or_else(|| default_url.to_string());
     let url = url.as_str();

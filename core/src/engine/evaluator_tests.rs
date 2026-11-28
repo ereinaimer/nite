@@ -971,7 +971,7 @@ fn test_end_to_end_dynamic_variable_expansion() {
     )]);
     let mut eval = Evaluator::new(state);
 
-    let input = r#"repo;"ereinaimer";"taurine""#;
+    let input = r#"repo;"ereinaimer";"nite""#;
     let mut last_result = None;
 
     for c in input.chars() {
@@ -987,10 +987,10 @@ fn test_end_to_end_dynamic_variable_expansion() {
     assert_eq!(
         result.steps,
         vec![ExpansionStep::Text(
-            "https://github.com/ereinaimer/taurine".to_string()
+            "https://github.com/ereinaimer/nite".to_string()
         )]
     );
-    assert_eq!(result.trigger, r#"repo;"ereinaimer";"taurine""#);
+    assert_eq!(result.trigger, r#"repo;"ereinaimer";"nite""#);
     // There is no trigger char prefix, so delete_count == trigger length.
     assert_eq!(result.delete_count, result.trigger.len());
 }
@@ -1001,7 +1001,7 @@ fn test_end_to_end_dynamic_variable_named_args_and_defaults() {
     state.load_actions(vec![(
         "gh".to_string(),
         crate::db::crud::TriggerAction::text(
-            "https://github.com/[$username=\"username\"]/[$repo=\"taurine\"]",
+            "https://github.com/[$username=\"username\"]/[$repo=\"nite\"]",
         ),
     )]);
     let mut eval = Evaluator::new(state);
@@ -1022,7 +1022,7 @@ fn test_end_to_end_dynamic_variable_named_args_and_defaults() {
     assert_eq!(
         result.steps,
         vec![ExpansionStep::Text(
-            "https://github.com/ereinaimer/taurine".to_string()
+            "https://github.com/ereinaimer/nite".to_string()
         )]
     );
     assert_eq!(result.trigger, r#"gh;"username=ereinaimer""#);
@@ -1032,7 +1032,7 @@ fn test_backspace_with_args_bug() {
     let state = Arc::new(EngineState::new());
     state.load_actions(vec![(
         "gh".to_string(),
-        crate::db::crud::TriggerAction::text("https://github.com/ereinaimer/taurine"),
+        crate::db::crud::TriggerAction::text("https://github.com/ereinaimer/nite"),
     )]);
     let mut eval = Evaluator::new(state);
 
@@ -1054,7 +1054,7 @@ fn test_backspace_with_args_bug() {
     assert_eq!(
         result.steps,
         vec![ExpansionStep::Text(
-            "https://github.com/ereinaimer/taurine".to_string()
+            "https://github.com/ereinaimer/nite".to_string()
         )]
     );
 }
@@ -1359,13 +1359,7 @@ fn inline_ai_nite_colon_is_rejected() {
 fn inline_ai_nite_empty_prompt_is_rejected() {
     let state = Arc::new(EngineState::new());
 
-    for input in [
-        "nite",
-        "nite,",
-        "nite,   ",
-        "nite   ",
-        "the greek letter is tau",
-    ] {
+    for input in ["nite", "nite,", "nite,   ", "nite   ", "the word is nite"] {
         let mut eval = Evaluator::new(state.clone());
         for c in input.chars() {
             assert_eq!(eval.process(EngineEvent::Char(c)), None);
@@ -2017,7 +2011,7 @@ fn test_named_args_match_case_insensitively() {
     state.load_actions(vec![(
         "gh".to_string(),
         crate::db::crud::TriggerAction::text(
-            "https://github.com/[$name=\"user\"]/[$repo=\"taurine\"]",
+            "https://github.com/[$name=\"user\"]/[$repo=\"nite\"]",
         ),
     )]);
     let mut eval = Evaluator::new(state);
@@ -2030,7 +2024,7 @@ fn test_named_args_match_case_insensitively() {
     assert_eq!(
         res.steps,
         vec![ExpansionStep::Text(
-            "https://github.com/ereinaimer/taurine".to_string()
+            "https://github.com/ereinaimer/nite".to_string()
         )]
     );
 }

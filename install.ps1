@@ -289,7 +289,7 @@ function Main {
 
         if ($LocalVersion) {
             try {
-                $Releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ereinaimer/taurine/releases" -Headers @{ Accept = "application/vnd.github+json" } -ErrorAction SilentlyContinue -TimeoutSec 10
+                $Releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ereinaimer/nite/releases" -Headers @{ Accept = "application/vnd.github+json" } -ErrorAction SilentlyContinue -TimeoutSec 10
                 if ($Releases -and $Releases.Count -gt 0) {
                     $LatestRelease = $Releases[0]
                     $ReleaseDetail = Invoke-RestMethod -Uri $LatestRelease.url -Headers @{ Accept = "application/vnd.github+json" } -ErrorAction SilentlyContinue -TimeoutSec 10
@@ -329,7 +329,7 @@ function Main {
         $ManifestJob = {
             param($Platform)
             $ErrorActionPreference = "Stop"
-            $Releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ereinaimer/taurine/releases" -Headers @{ Accept = "application/vnd.github+json" } -TimeoutSec 10
+            $Releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ereinaimer/nite/releases" -Headers @{ Accept = "application/vnd.github+json" } -TimeoutSec 10
             if (-not $Releases -or $Releases.Count -eq 0) {
                 throw "Could not find any releases."
             }
@@ -431,7 +431,7 @@ function Main {
                     param($url, $out)
                     $ErrorActionPreference = "Stop"
                     Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -TimeoutSec 30
-                } -ArgumentList @("https://raw.githubusercontent.com/ereinaimer/taurine/main/uninstall.ps1", $UninstallScriptPath)
+                } -ArgumentList @("https://raw.githubusercontent.com/ereinaimer/nite/main/uninstall.ps1", $UninstallScriptPath)
             } catch {}
 
             $IsInstalled = $true

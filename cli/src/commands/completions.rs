@@ -327,36 +327,29 @@ fn append_to_rc_file(path: &std::path::Path, content: &str) {
 
 #[cfg(target_os = "windows")]
 fn uninstall_windows() {
-    let _ = crate::platform::alias::clean_legacy_tau_alias();
     let data_dir = nite_core::paths::get_data_dir();
     let completions_dir = data_dir.join("completions");
     let ps_file = completions_dir.join("_nite.ps1");
-    let legacy_ps_file = completions_dir.join("_taurine.ps1");
 
-    for file in [&ps_file, &legacy_ps_file] {
-        if file.exists() {
-            match fs::remove_file(file) {
-                Ok(_) => {
-                    debug!("Removed completion file: {}", file.display());
-                    info!("PowerShell completion scripts were uninstalled successfully.");
-                }
-                Err(error) => error!("Failed to remove completion file: {error}"),
+    if ps_file.exists() {
+        match fs::remove_file(&ps_file) {
+            Ok(_) => {
+                debug!("Removed completion file: {}", ps_file.display());
+                info!("PowerShell completion scripts were uninstalled successfully.");
             }
+            Err(error) => error!("Failed to remove completion file: {error}"),
         }
     }
 
     if let Some(home) = dirs::home_dir() {
         let bash_file = home.join(".bash_completions").join("nite.bash");
-        let legacy_bash_file = home.join(".bash_completions").join("taurine.bash");
-        for file in [&bash_file, &legacy_bash_file] {
-            if file.exists() {
-                match fs::remove_file(file) {
-                    Ok(_) => {
-                        debug!("Removed Git Bash completion file: {}", file.display());
-                        info!("Bash completion scripts were uninstalled successfully.");
-                    }
-                    Err(error) => error!("Failed to remove Git Bash completion file: {error}"),
+        if bash_file.exists() {
+            match fs::remove_file(&bash_file) {
+                Ok(_) => {
+                    debug!("Removed Git Bash completion file: {}", bash_file.display());
+                    info!("Bash completion scripts were uninstalled successfully.");
                 }
+                Err(error) => error!("Failed to remove Git Bash completion file: {error}"),
             }
         }
     }
@@ -373,15 +366,12 @@ fn uninstall_windows() {
         }
 
         let source_line = format!(". \"{}\"", ps_file.display());
-        let legacy_source_line = format!(". \"{}\"", legacy_ps_file.display());
         match fs::read_to_string(&profile_path) {
             Ok(content) => {
-                if content.contains(&source_line) || content.contains(&legacy_source_line) {
+                if content.contains(&source_line) {
                     let new_content = content
                         .lines()
-                        .filter(|line| {
-                            !line.contains(&source_line) && !line.contains(&legacy_source_line)
-                        })
+                        .filter(|line| !line.contains(&source_line))
                         .collect::<Vec<_>>()
                         .join("\n");
 
@@ -412,33 +402,26 @@ fn uninstall_windows() {}
 
 #[cfg(not(target_os = "windows"))]
 fn uninstall_unix() {
-    let _ = crate::platform::alias::clean_legacy_tau_alias();
     let data_dir = nite_core::paths::get_data_dir();
     let completions_dir = data_dir.join("completions");
 
-    for name in ["nite.bash", "taurine.bash"] {
-        let bash_file = completions_dir.join(name);
-        if bash_file.exists() {
-            let _ = fs::remove_file(&bash_file);
-            info!("Bash completion scripts were uninstalled successfully.");
-        }
+    let bash_file = completions_dir.join("nite.bash");
+    if bash_file.exists() {
+        let _ = fs::remove_file(&bash_file);
+        info!("Bash completion scripts were uninstalled successfully.");
     }
 
-    for name in ["_nite", "_taurine"] {
-        let zsh_file = completions_dir.join(name);
-        if zsh_file.exists() {
-            let _ = fs::remove_file(&zsh_file);
-            info!("Zsh completion scripts were uninstalled successfully.");
-        }
+    let zsh_file = completions_dir.join("_nite");
+    if zsh_file.exists() {
+        let _ = fs::remove_file(&zsh_file);
+        info!("Zsh completion scripts were uninstalled successfully.");
     }
 
     if let Some(home) = dirs::home_dir() {
-        for name in ["nite.fish", "taurine.fish"] {
-            let fish_file = home.join(".config/fish/completions").join(name);
-            if fish_file.exists() {
-                let _ = fs::remove_file(&fish_file);
-                info!("Fish completion scripts were uninstalled successfully.");
-            }
+        let fish_file = home.join(".config/fish/completions").join("nite.fish");
+        if fish_file.exists() {
+            let _ = fs::remove_file(&fish_file);
+            info!("Fish completion scripts were uninstalled successfully.");
         }
 
         let rc_file = if cfg!(target_os = "macos") {
@@ -449,13 +432,6 @@ fn uninstall_unix() {
         remove_line_from_file(
             &rc_file,
             &format!("source \"{}\"", completions_dir.join("nite.bash").display()),
-        );
-        remove_line_from_file(
-            &rc_file,
-            &format!(
-                "source \"{}\"",
-                completions_dir.join("taurine.bash").display()
-            ),
         );
 
         let zshrc = home.join(".zshrc");

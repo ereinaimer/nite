@@ -160,8 +160,7 @@ fn execute_inner(silent: bool, json: bool) -> Result<()> {
 
     let manifest_url =
         nite_core::paths::dev_env_var("NITE_UPDATE_MANIFEST_URL").unwrap_or_else(|| {
-            "https://github.com/ereinaimer/taurine/releases/latest/download/manifest.json"
-                .to_string()
+            "https://github.com/ereinaimer/nite/releases/latest/download/manifest.json".to_string()
         });
 
     let manifest: Manifest = client

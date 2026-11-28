@@ -240,7 +240,7 @@ pub fn get_cached_pause_media_while_dictating() -> bool {
     CACHED_PAUSE_MEDIA_WHILE_DICTATING.load(Ordering::Relaxed)
 }
 
-pub const DEFAULT_AI_SYSTEM_PROMPT: &str = "You are Tau, an inline text expander. Provide complete but highly concise answers. Plain text only. No markdown, lists, code fences, or newlines. No filler, greetings, explanations, or extra context. Output your entire response as one continuous string.";
+pub const DEFAULT_AI_SYSTEM_PROMPT: &str = "You are Nite, an inline text expander. Provide complete but highly concise answers. Plain text only. No markdown, lists, code fences, or newlines. No filler, greetings, explanations, or extra context. Output your entire response as one continuous string.";
 
 mod apply;
 pub mod manager;

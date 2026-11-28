@@ -2,25 +2,25 @@
 
 A fast, secure cross-platform text expander built in Rust.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/stars/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="GitHub Stars" src="https://www.shieldcn.dev/github/stars/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/last-commit/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="Last commit" src="https://www.shieldcn.dev/github/last-commit/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/commits/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="Commits" src="https://www.shieldcn.dev/github/commits/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/release/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="Release" src="https://www.shieldcn.dev/github/release/ereinaimer/taurine.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/downloads/ereinaimer/taurine.svg?variant=secondary&amp;mode=dark"><img alt="GitHub Downloads" src="https://www.shieldcn.dev/github/downloads/ereinaimer/taurine.svg?variant=secondary&amp;mode=light"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/stars/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="GitHub Stars" src="https://www.shieldcn.dev/github/stars/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/last-commit/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="Last commit" src="https://www.shieldcn.dev/github/last-commit/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/commits/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="Commits" src="https://www.shieldcn.dev/github/commits/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/release/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="Release" src="https://www.shieldcn.dev/github/release/ereinaimer/nite.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/github/downloads/ereinaimer/nite.svg?variant=secondary&amp;mode=dark"><img alt="GitHub Downloads" src="https://www.shieldcn.dev/github/downloads/ereinaimer/nite.svg?variant=secondary&amp;mode=light"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://www.shieldcn.dev/discord/members/Kc9XmHJgsS.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="Discord Members" src="https://www.shieldcn.dev/discord/members/Kc9XmHJgsS.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture>
 
 ## Installation
 
-Prebuilt binaries are available for Windows, macOS, and Linux. Download them from [GitHub Releases](https://github.com/ereinaimer/taurine/releases), or use one of the quick install scripts below:
+Prebuilt binaries are available for Windows, macOS, and Linux. Download them from [GitHub Releases](https://github.com/ereinaimer/nite/releases), or use one of the quick install scripts below:
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/ereinaimer/taurine/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/ereinaimer/nite/main/install.ps1 | iex
 ```
 
 ```bash
 # macOS / Linux (Bash)
-curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/ereinaimer/taurine/main/install.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/ereinaimer/nite/main/install.sh | sh
 ```
 
 <details>
@@ -31,14 +31,14 @@ curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/ereinaim
 **Install via Cargo:**
 
 ```bash
-cargo install --git https://github.com/ereinaimer/taurine -p nite
+cargo install --git https://github.com/ereinaimer/nite -p nite
 ```
 
 **Build from source:**
 
 ```bash
-git clone https://github.com/ereinaimer/taurine.git
-cd taurine
+git clone https://github.com/ereinaimer/nite.git
+cd nite
 cargo build -r -p nite
 ./target/release/nite --help
 ```
@@ -91,4 +91,4 @@ Nite is open to contributions. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get st
 
 Nite is source-available under the **Aimer Software License (ASL)**. It is free for non-commercial personal use. Commercial rights are reserved.
 
-See the [LICENSE](https://github.com/ereinaimer/taurine/blob/main/LICENSE) file for full terms.
+See the [LICENSE](https://github.com/ereinaimer/nite/blob/main/LICENSE) file for full terms.

@@ -46,4 +46,4 @@ Nite includes an optional inline AI Copilot:
 ## 8. Security & Open Source Auditing
 Nite's client code is publicly available. Anyone is welcome to inspect the source code, verify network traffic boundaries, and audit cryptographic implementations.
 
-If you discover any security or privacy vulnerabilities, please open an issue or reach out through our [GitHub repository](https://github.com/ereinaimer/taurine).
+If you discover any security or privacy vulnerabilities, please open an issue or reach out through our [GitHub repository](https://github.com/ereinaimer/nite).

@@ -2,11 +2,11 @@
 
 A fast, secure and easy-to-use text expander built in Rust. Nite helps you type less, automate repetitive work, and run keyboard shortcuts from anywhere on your computer via a robust CLI and background service.
 
-- [README](https://raw.githubusercontent.com/ereinaimer/taurine/refs/heads/main/README.md)
-- [Contributing Guide](https://raw.githubusercontent.com/ereinaimer/taurine/refs/heads/main/CONTRIBUTING.md)
-- [License](https://raw.githubusercontent.com/ereinaimer/taurine/refs/heads/main/LICENSE)
+- [README](https://raw.githubusercontent.com/ereinaimer/nite/refs/heads/main/README.md)
+- [Contributing Guide](https://raw.githubusercontent.com/ereinaimer/nite/refs/heads/main/CONTRIBUTING.md)
+- [License](https://raw.githubusercontent.com/ereinaimer/nite/refs/heads/main/LICENSE)
 - [Discord](https://discord.gg/Kc9XmHJgsS)
-- [GitHub](https://github.com/ereinaimer/taurine)
+- [GitHub](https://github.com/ereinaimer/nite)
 
 ---
 

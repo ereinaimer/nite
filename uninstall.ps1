@@ -117,48 +117,6 @@ public static extern IntPtr SendMessageTimeout(
     }
 }
 
-# Remove tau function from PowerShell profiles
-Run-Step "Cleaning PowerShell profiles" {
-    $ProfilesToUpdate = @()
-    if ($PROFILE) {
-        $ProfilesToUpdate += $PROFILE
-        $allHosts = $PROFILE.CurrentUserAllHosts
-        if ($allHosts -and ($ProfilesToUpdate -notcontains $allHosts)) {
-            $ProfilesToUpdate += $allHosts
-        }
-    }
-    $DocsDir = [Environment]::GetFolderPath("MyDocuments")
-    if (-not $DocsDir -and $env:USERPROFILE) { $DocsDir = Join-Path $env:USERPROFILE "Documents" }
-    if ($DocsDir) {
-        $CommonProfiles = @(
-            (Join-Path $DocsDir "PowerShell\Microsoft.PowerShell_profile.ps1"),
-            (Join-Path $DocsDir "PowerShell\profile.ps1"),
-            (Join-Path $DocsDir "WindowsPowerShell\Microsoft.PowerShell_profile.ps1"),
-            (Join-Path $DocsDir "WindowsPowerShell\profile.ps1")
-        )
-        foreach ($p in $CommonProfiles) {
-            if ($ProfilesToUpdate -notcontains $p) { $ProfilesToUpdate += $p }
-        }
-    }
-    foreach ($profilePath in $ProfilesToUpdate) {
-        if (Test-Path $profilePath) {
-            $lines = Get-Content $profilePath -ErrorAction SilentlyContinue
-            if ($null -ne $lines) {
-                $matchingLines = @($lines | Where-Object { $_ -match '^\s*function\s+tau\b' })
-                if ($matchingLines.Count -gt 0) {
-                    $newLines = $lines | Where-Object { $_ -notmatch '^\s*function\s+tau\b' }
-                    $newContent = ($newLines -join "`r`n").Trim()
-                    if ($newContent) {
-                        Set-Content -Path $profilePath -Value "$newContent`r`n" -Force
-                    } else {
-                        Remove-Item -Path $profilePath -Force
-                    }
-                }
-            }
-        }
-    }
-}
-
 # Delete registry uninstall entry
 Run-Step "Removing registry entry" {
     $UninstallKeyPath = "Software\Microsoft\Windows\CurrentVersion\Uninstall"

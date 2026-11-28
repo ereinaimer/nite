@@ -17,13 +17,13 @@ And if you like the project, but just don't have time to contribute, that's fine
 ## How to Contribute
 
 ### 1. Find an Issue
-You can start by looking through our open issues. If you want to work on something specific that isn't listed, please [create a new issue](https://github.com/ereinaimer/taurine/issues/new/choose) to discuss it before you begin writing code.
+You can start by looking through our open issues. If you want to work on something specific that isn't listed, please [create a new issue](https://github.com/ereinaimer/nite/issues/new/choose) to discuss it before you begin writing code.
 
 ### 2. Fork and Branch
 - Fork the repository and clone it locally.
     ```bash
-    git clone https://github.com/ereinaimer/taurine.git
-    cd taurine
+    git clone https://github.com/ereinaimer/nite.git
+    cd nite
     ```
 - Create a new branch for your feature or bugfix: `feature/` or `fix/`
     ```bash
