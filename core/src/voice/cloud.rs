@@ -153,17 +153,6 @@ impl CloudVoiceClient {
         }
     }
 
-    /// Creates a client with customized endpoints (signature retained for compatibility).
-    pub fn with_full_endpoints(
-        auth_token: Option<String>,
-        endpoint_url: String,
-        model: String,
-        _chat_url: String,
-        _cleanup_model: String,
-    ) -> Self {
-        Self::with_endpoint(auth_token, endpoint_url, model)
-    }
-
     /// Enable or disable the secondary Llama LLM cleanup pass.
     pub fn with_cleanup_enabled(mut self, enabled: bool) -> Self {
         self.cleanup_enabled = enabled;

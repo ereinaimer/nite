@@ -112,7 +112,6 @@ fn test_inline_currency_to_words_expansion() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_currency_to_words_enabled(true);
     let mut eval = Evaluator::new(state);
 
     // Test 1: "$1,200"
@@ -178,7 +177,6 @@ fn test_inline_currency_to_words_works_unconditionally() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_currency_to_words_enabled(false);
     let mut eval = Evaluator::new(state);
 
     for c in "$1,200".chars() {
@@ -364,8 +362,7 @@ fn test_inline_timezone_expansion() {
 
     eval.reset();
 
-    // Test 5: timezone expansion evaluates unconditionally even if cached setting was false
-    crate::settings::set_cached_inline_datetime_enabled(false);
+    // Test 5: timezone expansion evaluates unconditionally
     let mut eval2 = Evaluator::new(Arc::new(EngineState::new()));
     for c in "time in tokyo".chars() {
         eval2.process(EngineEvent::Char(c));
@@ -381,8 +378,6 @@ fn test_inline_timezone_expansion() {
     }
     let res6 = eval2.process(EngineEvent::ActionKey);
     assert!(res6.is_some(), "should expand timezone unconditionally");
-    // Restore enabled for other tests
-    crate::settings::set_cached_inline_datetime_enabled(true);
 }
 
 #[test]
@@ -1805,8 +1800,6 @@ fn test_no_regex_allocation_when_catalog_empty() {
 #[test]
 fn test_emoji_word_boundary_activation() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
-    crate::settings::set_cached_inline_emoji_trigger_char(':');
     let mut eval = Evaluator::new(state);
 
     // Typing colon at start of buffer should activate completion
@@ -1827,8 +1820,6 @@ fn test_emoji_word_boundary_activation() {
 #[test]
 fn test_emoji_expansion_on_action_key() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
-    crate::settings::set_cached_inline_emoji_trigger_char(':');
     let mut eval = Evaluator::new(state);
 
     for c in ":rocket".chars() {
@@ -1844,8 +1835,6 @@ fn test_emoji_expansion_on_action_key() {
 #[test]
 fn test_emoji_tab_completion_cycles_labels() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
-    crate::settings::set_cached_inline_emoji_trigger_char(':');
     let mut eval = Evaluator::new(state);
 
     for c in ":rocke".chars() {
@@ -1868,8 +1857,6 @@ fn test_emoji_tab_completion_cycles_labels() {
 #[test]
 fn test_snippet_precedence_when_triggers_match() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
-    crate::settings::set_cached_inline_emoji_trigger_char(':');
     state.load_actions(vec![(
         "rocket".to_string(),
         crate::db::crud::TriggerAction::text("snippet_won"),
@@ -1894,8 +1881,6 @@ fn test_snippet_precedence_when_triggers_match() {
 #[test]
 fn test_emoji_underscore_matching_and_expansion() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
-    crate::settings::set_cached_inline_emoji_trigger_char(':');
     let mut eval = Evaluator::new(state);
 
     // Typing with underscore should allow completion
@@ -2152,7 +2137,6 @@ fn test_triggerless_completion() {
 
 #[test]
 fn test_triggered_shortcode_expansion() {
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let state = Arc::new(EngineState::new());
     let mut eval = Evaluator::new(state);
 
@@ -2166,7 +2150,6 @@ fn test_triggered_shortcode_expansion() {
 
 #[test]
 fn test_triggered_no_nl_fallback() {
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let state = Arc::new(EngineState::new());
     let mut eval = Evaluator::new(state);
 
@@ -2181,7 +2164,6 @@ fn test_triggered_no_nl_fallback() {
 #[test]
 fn test_triggerless_emoji_requires_emoji_suffix() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let mut eval = Evaluator::new(state);
 
     // "heart" without "emoji" suffix -> no expansion
@@ -2195,7 +2177,6 @@ fn test_triggerless_emoji_requires_emoji_suffix() {
 #[test]
 fn test_triggerless_emoji_with_emoji_suffix() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let mut eval = Evaluator::new(state);
 
     for c in "heart emoji".chars() {
@@ -2209,7 +2190,6 @@ fn test_triggerless_emoji_with_emoji_suffix() {
 #[test]
 fn test_triggerless_multi_word_with_emoji_suffix() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let mut eval = Evaluator::new(state);
 
     for c in "happy face emoji".chars() {
@@ -2223,7 +2203,6 @@ fn test_triggerless_multi_word_with_emoji_suffix() {
 #[test]
 fn test_triggerless_suffix_with_emoji_suffix() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let mut eval = Evaluator::new(state);
 
     for c in "I love my cat emoji".chars() {
@@ -2236,7 +2215,6 @@ fn test_triggerless_suffix_with_emoji_suffix() {
 #[test]
 fn test_triggerless_emoji_with_punctuation() {
     let state = Arc::new(EngineState::new());
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let mut eval = Evaluator::new(state);
 
     for c in "heart emoji!".chars() {
@@ -2248,7 +2226,6 @@ fn test_triggerless_emoji_with_punctuation() {
 
 #[test]
 fn test_completion_suggestions_labels_only() {
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let state = Arc::new(EngineState::new());
     let mut eval = Evaluator::new(state);
 
@@ -2263,7 +2240,6 @@ fn test_completion_suggestions_labels_only() {
 
 #[test]
 fn test_completion_suggestions_contains_shortcodes() {
-    crate::settings::set_cached_inline_emoji_enabled(true);
     let state = Arc::new(EngineState::new());
     let mut eval = Evaluator::new(state);
 
@@ -2653,10 +2629,6 @@ fn test_ungated_inline_assist_features_suite() {
         .unwrap_or_else(|e| e.into_inner());
 
     let state = Arc::new(EngineState::new());
-    // Former feature flags are completely un-gated; caches are deprecated no-ops
-    crate::settings::set_cached_inline_emoji_enabled(false);
-    crate::settings::set_cached_inline_datetime_enabled(false);
-    crate::settings::set_cached_inline_currency_to_words_enabled(false);
 
     let mut eval = Evaluator::new(state.clone());
 
@@ -2752,9 +2724,4 @@ fn test_ungated_inline_assist_features_suite() {
         .advance_case_variant(crate::engine::CycleDirection::Next)
         .expect("case variant should advance unconditionally");
     assert_eq!(case_rewrite.replacement, "Hello");
-
-    // Restore cached settings
-    crate::settings::set_cached_inline_emoji_enabled(true);
-    crate::settings::set_cached_inline_datetime_enabled(true);
-    crate::settings::set_cached_inline_currency_to_words_enabled(true);
 }

@@ -1,7 +1,7 @@
 use super::{ExchangePayload, TriggerExport};
 use crate::db::crud::{
-    InvocationType, NewEntry, TriggerAliasRow, TriggerType, create_entry, display_for_aliases,
-    list_aliases, target_os_values_overlap, tombstone_entry, validate_voice_phrase,
+    InvocationType, NewEntry, TriggerAliasRow, create_entry, display_for_aliases, list_aliases,
+    target_os_values_overlap, tombstone_entry, validate_voice_phrase,
 };
 use crate::engine::shell::{compress, decompress};
 use crate::keys::normalize_hotkey;
@@ -70,7 +70,7 @@ where
 
     let mut imported = 0usize;
     for trigger in &payload.triggers {
-        let invocations = import_invocations(trigger);
+        let invocations = import_invocations(trigger)?;
 
         let mut conflicts: Vec<ExistingTriggerConflict> = Vec::new();
         for (invocation_type, invocation, _) in &invocations {
@@ -128,27 +128,26 @@ where
     }
 }
 
-fn import_invocations(trigger: &TriggerExport) -> Vec<(InvocationType, String, bool)> {
+fn import_invocations(
+    trigger: &TriggerExport,
+) -> crate::Result<Vec<(InvocationType, String, bool)>> {
     if trigger.aliases.is_empty() {
-        let invocation_type = match trigger.trigger_type {
-            TriggerType::Word => InvocationType::Word,
-            TriggerType::Hotkey => InvocationType::Hotkey,
-            TriggerType::Regex => InvocationType::Regex,
-        };
-        vec![(invocation_type, trigger.trigger.clone(), false)]
-    } else {
-        trigger
-            .aliases
-            .iter()
-            .map(|alias| {
-                (
-                    alias.invocation_type,
-                    alias.invocation.clone(),
-                    alias.require_confirmation,
-                )
-            })
-            .collect()
+        return Err(crate::Error::Config(format!(
+            "Trigger '{}' is missing invocation aliases",
+            trigger.trigger
+        )));
     }
+    Ok(trigger
+        .aliases
+        .iter()
+        .map(|alias| {
+            (
+                alias.invocation_type,
+                alias.invocation.clone(),
+                alias.require_confirmation,
+            )
+        })
+        .collect())
 }
 
 fn insert_imported_entry(

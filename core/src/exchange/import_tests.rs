@@ -34,6 +34,11 @@ fn text_export(
     target_os: &str,
     output: &str,
 ) -> TriggerExport {
+    let invocation_type = match trigger_type {
+        TriggerType::Word => InvocationType::Word,
+        TriggerType::Hotkey => InvocationType::Hotkey,
+        TriggerType::Regex => InvocationType::Regex,
+    };
     TriggerExport {
         description: Some("Imported trigger".to_string()),
         trigger_type,
@@ -45,7 +50,11 @@ fn text_export(
         tags: vec!["imported".to_string()],
         script: None,
         assets: Vec::new(),
-        aliases: vec![],
+        aliases: vec![crate::exchange::AliasExport {
+            invocation_type,
+            invocation: trigger.to_string(),
+            require_confirmation: false,
+        }],
     }
 }
 
@@ -95,7 +104,7 @@ fn export_import_roundtrip_preserves_aliases() {
 }
 
 #[test]
-fn legacy_single_trigger_payload_still_imports() {
+fn import_rejects_trigger_without_aliases() {
     init_tracing_for_tests();
     let payload = ExchangePayload::new(vec![TriggerExport {
         description: None,
@@ -111,11 +120,11 @@ fn legacy_single_trigger_payload_still_imports() {
         aliases: vec![],
     }]);
     let (_dir, mut conn) = open_test_db();
-    import_payload_transactionally(&mut conn, &payload, |_, _| {
+    let err = import_payload_transactionally(&mut conn, &payload, |_, _| {
         Ok(ImportConflictAction::Overwrite)
     })
-    .unwrap();
-    assert_eq!(get_triggers_list(&conn).unwrap()[0].invocations.len(), 1);
+    .unwrap_err();
+    assert!(err.to_string().contains("missing invocation aliases"));
 }
 
 #[test]
@@ -404,7 +413,11 @@ fn failed_import_can_be_rolled_back_atomically() {
             content: "echo ok".to_string(),
         }),
         assets: Vec::new(),
-        aliases: vec![],
+        aliases: vec![crate::exchange::AliasExport {
+            invocation_type: InvocationType::Word,
+            invocation: "script_ok".to_string(),
+            require_confirmation: false,
+        }],
     };
     let invalid_script = TriggerExport {
         description: Some("broken".to_string()),
@@ -417,7 +430,11 @@ fn failed_import_can_be_rolled_back_atomically() {
         tags: vec![],
         script: None,
         assets: Vec::new(),
-        aliases: vec![],
+        aliases: vec![crate::exchange::AliasExport {
+            invocation_type: InvocationType::Word,
+            invocation: "script_bad".to_string(),
+            require_confirmation: false,
+        }],
     };
 
     let payload = ExchangePayload::new(vec![valid_script, invalid_script]);
@@ -559,7 +576,11 @@ fn test_import_rewrites_asset_uuids() {
                 mime_type: "image/png".to_string(),
                 compressed_content_hex: "89504e470d0a1a0a".to_string(),
             }],
-            aliases: vec![],
+            aliases: vec![crate::exchange::AliasExport {
+                invocation_type: InvocationType::Word,
+                invocation: "test_asset".to_string(),
+                require_confirmation: false,
+            }],
         }],
     };
 

@@ -211,7 +211,7 @@ fn ensure_linux_permissions() -> crate::error::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn linux_unit_path(label: &ServiceLabel) -> Option<std::path::PathBuf> {
     let config_dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         std::path::PathBuf::from(xdg)
@@ -268,103 +268,6 @@ pub fn request_systemd_stop() {
         })
     {
         debug!("systemd stop request failed (non-systemd session?): {}", e);
-    }
-}
-
-/// Rewrites units written by previous releases with `Restart=always`, which
-/// resurrects user-initiated shutdowns. Patches only the restart policy lines
-/// so the installed `ExecStart` path and any user edits are preserved.
-/// Best-effort: returns false instead of failing the caller's shutdown path.
-#[cfg(target_os = "linux")]
-fn migrate_linux_restart_policy(label: &ServiceLabel) -> bool {
-    let service_path = match linux_unit_path(label) {
-        Some(path) => path,
-        None => return false,
-    };
-    let content = match std::fs::read_to_string(&service_path) {
-        Ok(content) => content,
-        Err(_) => return true, // nothing installed; nothing to migrate
-    };
-    if !content.contains("Restart=always") {
-        return true;
-    }
-    debug!("Migrating legacy systemd unit (Restart=always -> on-failure)...");
-    let mut out: Vec<String> = Vec::new();
-    let mut in_service = false;
-    let mut saw_service = false;
-    let mut saw_restart = false;
-    let mut saw_restart_sec = false;
-    let mut saw_timeout_stop = false;
-    let mut service_end = 0;
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('[') {
-            if in_service {
-                service_end = out.len();
-            }
-            in_service = trimmed.starts_with("[Service]");
-            saw_service = saw_service || in_service;
-            out.push(line.to_string());
-            continue;
-        }
-        if in_service {
-            let key = trimmed.split(['=', ' ']).next().unwrap_or_default();
-            match key {
-                "Restart" => {
-                    out.push("Restart=on-failure".to_string());
-                    saw_restart = true;
-                    continue;
-                }
-                "RestartSec" => saw_restart_sec = true,
-                "TimeoutStopSec" => saw_timeout_stop = true,
-                _ => {}
-            }
-        }
-        out.push(line.to_string());
-    }
-    if in_service {
-        service_end = out.len();
-    }
-    // Missing policy keys belong at the end of [Service], never after a
-    // later section such as [Install] where systemd would reject them.
-    let mut missing: Vec<&str> = Vec::new();
-    if !saw_restart {
-        missing.push("Restart=on-failure");
-    }
-    if !saw_restart_sec {
-        missing.push("RestartSec=2");
-    }
-    if !saw_timeout_stop {
-        missing.push("TimeoutStopSec=15");
-    }
-    if !missing.is_empty() {
-        let insert_at = if saw_service {
-            service_end
-        } else {
-            out.push("[Service]".to_string());
-            out.len()
-        };
-        for (i, key) in missing.iter().enumerate() {
-            out.insert(insert_at + i, (*key).to_string());
-        }
-    }
-    let mut migrated = out.join("\n");
-    migrated.push('\n');
-    if std::fs::write(&service_path, migrated).is_err() {
-        return false;
-    }
-    systemd_daemon_reload();
-    true
-}
-
-/// Reports whether a settle wait is needed before trusting a `Stopped`
-/// observation. Only legacy (`Restart=always`) or unreadable units can
-/// resurrect a stopped process, so migrated units skip the wait.
-#[cfg(target_os = "linux")]
-fn linux_unit_needs_settle(label: &ServiceLabel) -> bool {
-    match linux_unit_path(label).and_then(|p| std::fs::read_to_string(p).ok()) {
-        None => true,
-        Some(content) => content.contains("Restart=always"),
     }
 }
 
@@ -624,23 +527,6 @@ pub fn up(start_on_boot: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn confirm_stays_stopped(
-    manager: &dyn ServiceManager,
-    label: &ServiceLabel,
-    needs_settle: bool,
-) -> bool {
-    // A single `Stopped` sample may be the transient gap between the old
-    // process exiting and systemd resurrecting it (legacy `Restart=always`
-    // restarts in ~100ms by default). Settle past that window before
-    // reporting success. Units already on `Restart=on-failure` never restart
-    // on a clean exit, so they skip the wait.
-    if needs_settle {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-    }
-    !manager_is_running(manager, label)
-}
-
 pub fn down() -> crate::error::Result<()> {
     #[cfg(target_os = "linux")]
     reject_sudo_service_command("down")?;
@@ -654,18 +540,8 @@ pub fn down() -> crate::error::Result<()> {
             })?;
 
     #[cfg(target_os = "linux")]
-    let needs_settle = {
-        // Heal legacy `Restart=always` units so this and future stops stick.
-        // A fresh rewrite may not have reloaded, so settle whenever the unit
-        // was touched, still legacy, or unreadable.
-        let migrated = migrate_linux_restart_policy(&label);
-        migrated || linux_unit_needs_settle(&label)
-    };
-
-    #[cfg(target_os = "linux")]
     {
-        // Stop via a systemd stop job FIRST. Unlike a gRPC self-exit, a stop
-        // job never triggers `Restart=` — even on a legacy unit.
+        // Stop via a systemd stop job first so Restart=on-failure stays down.
         if manager_is_running(&*manager, &label) {
             debug!("Requesting service manager stop...");
             if manager
@@ -674,12 +550,11 @@ pub fn down() -> crate::error::Result<()> {
                 })
                 .is_ok()
                 && wait_for_manager_stop(&*manager, &label, 10)
-                && confirm_stays_stopped(&*manager, &label, needs_settle)
             {
                 info!("Nite has been stopped.");
                 return Ok(());
             }
-            debug!("Manager stop did not settle; falling through to graceful shutdown...");
+            debug!("Manager stop did not complete; falling through to graceful shutdown...");
         }
     }
 
@@ -693,19 +568,8 @@ pub fn down() -> crate::error::Result<()> {
                 label: label.clone(),
             }) {
                 Ok(ServiceStatus::Stopped(_)) | Ok(ServiceStatus::NotInstalled) | Err(_) => {
-                    #[cfg(target_os = "linux")]
-                    {
-                        if confirm_stays_stopped(&*manager, &label, needs_settle) {
-                            info!("Nite has been stopped.");
-                            return Ok(());
-                        }
-                        break;
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    {
-                        info!("Nite service has been stopped.");
-                        return Ok(());
-                    }
+                    info!("Nite service has been stopped.");
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -716,14 +580,6 @@ pub fn down() -> crate::error::Result<()> {
     match manager.status(ServiceStatusCtx {
         label: label.clone(),
     }) {
-        #[cfg(target_os = "linux")]
-        Ok(ServiceStatus::Stopped(_)) | Ok(ServiceStatus::NotInstalled) | Err(_)
-            if confirm_stays_stopped(&*manager, &label, needs_settle) =>
-        {
-            info!("Nite service is already stopped.");
-            return Ok(());
-        }
-        #[cfg(not(target_os = "linux"))]
         Ok(ServiceStatus::Stopped(_)) | Ok(ServiceStatus::NotInstalled) | Err(_) => {
             info!("Nite service is already stopped.");
             return Ok(());
@@ -740,11 +596,7 @@ pub fn down() -> crate::error::Result<()> {
         Ok(_) => {
             #[cfg(target_os = "linux")]
             {
-                // A legacy unit may have resurrected the process between the
-                // gRPC exit and this stop; verify it stays down.
-                if wait_for_manager_stop(&*manager, &label, 10)
-                    && confirm_stays_stopped(&*manager, &label, needs_settle)
-                {
+                if wait_for_manager_stop(&*manager, &label, 10) {
                     info!("Nite service has been stopped (fallback).");
                     return Ok(());
                 }
@@ -780,12 +632,6 @@ pub fn restart(start_on_boot: bool) -> crate::error::Result<()> {
             .map_err(|e: <ServiceLabel as std::str::FromStr>::Err| {
                 crate::Error::Service(e.to_string())
             })?;
-
-    #[cfg(target_os = "linux")]
-    {
-        // Keep the installed unit on the current restart policy.
-        let _ = migrate_linux_restart_policy(&label);
-    }
 
     let is_running = matches!(
         manager.status(ServiceStatusCtx {
@@ -1038,43 +884,5 @@ mod tests {
             content.contains("TimeoutStopSec="),
             "unit must bound shutdown time so a hung stop cannot resurrect"
         );
-
-        // Legacy units from previous releases migrate in place, preserving
-        // the installed binary path and the autostart symlink.
-        let path = linux_unit_path(&label).expect("unit path");
-        let wants_dir = path
-            .parent()
-            .expect("unit dir")
-            .join("default.target.wants");
-        std::fs::create_dir_all(&wants_dir).unwrap();
-        let link_path = wants_dir.join(path.file_name().expect("unit file name"));
-        std::os::unix::fs::symlink(&path, &link_path).unwrap();
-        std::fs::write(
-            &path,
-            "[Unit]\nDescription=Nite\n\n[Service]\nExecStart=\"/custom/location/nite\" --daemon\nRestart=always\n\n[Install]\nWantedBy=default.target\n",
-        )
-        .unwrap();
-        assert!(migrate_linux_restart_policy(&label));
-        let migrated = std::fs::read_to_string(&path).unwrap();
-        assert!(migrated.contains("Restart=on-failure"));
-        assert!(!migrated.contains("Restart=always"));
-        assert!(
-            migrated.contains("ExecStart=\"/custom/location/nite\" --daemon"),
-            "migration must preserve the installed binary path"
-        );
-        assert!(
-            migrated.find("RestartSec=").expect("RestartSec key")
-                < migrated.find("[Install]").expect("Install section"),
-            "policy keys must stay inside [Service], not leak under [Install]"
-        );
-        assert!(
-            link_path.exists(),
-            "migration must preserve the autostart symlink"
-        );
-        assert!(!linux_unit_needs_settle(&label));
-
-        // Units already on the fixed policy are left untouched.
-        assert!(migrate_linux_restart_policy(&label));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated);
     }
 }

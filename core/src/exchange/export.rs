@@ -155,8 +155,7 @@ fn to_trigger_export(conn: &Connection, row: RawTriggerExport) -> crate::Result<
             InvocationType::Word => (TriggerType::Word, display.invocation.clone()),
             InvocationType::Hotkey => (TriggerType::Hotkey, display.invocation.clone()),
             InvocationType::Regex => (TriggerType::Regex, display.invocation.clone()),
-            // Legacy schema has no voice variant; degrade to word (new-binary
-            // import restores voice from `aliases`, so no data loss there).
+            // TriggerType lacks a Voice variant; represent display alias as Word (full aliases carry InvocationType).
             InvocationType::Voice => (TriggerType::Word, display.invocation.clone()),
         },
         None => (TriggerType::Word, String::new()),
@@ -289,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_exchange_blob_is_always_encrypted_tau2() {
+    fn encode_exchange_blob_is_always_encrypted_nite() {
         let blob = encode_exchange_blob(&ExchangePayload::new(vec![]), None).unwrap();
         assert_eq!(&blob[..4], b"NITE");
         assert!(

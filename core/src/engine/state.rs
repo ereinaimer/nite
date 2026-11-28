@@ -135,11 +135,11 @@ impl EngineState {
     }
 
     pub fn inline_emoji_enabled(&self) -> bool {
-        crate::settings::get_cached_inline_emoji_enabled()
+        true
     }
 
     pub fn inline_emoji_trigger_char(&self) -> char {
-        crate::settings::get_cached_inline_emoji_trigger_char()
+        ':'
     }
 
     pub fn load_actions(&self, actions: impl IntoIterator<Item = (String, TriggerAction)>) {

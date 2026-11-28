@@ -85,7 +85,7 @@ fn inject_text_segment_with_gen(
     captured_gen: u64,
 ) -> TextSegmentInjection {
     let injected_chars = text.chars().count();
-    let delay_ms = nite_core::settings::get_cached_clipboard_restore_delay();
+    let delay_ms = nite_core::settings::Settings::default_clipboard_restore_delay_ms();
     let post_paste_wait = Duration::from_millis(delay_ms as u64);
 
     // On Linux, check if direct typing must be used (no display)
@@ -207,7 +207,7 @@ fn inject_image_segment_with_gen(
     original_clipboard: &Option<String>,
     captured_gen: u64,
 ) -> TextSegmentInjection {
-    let delay_ms = nite_core::settings::get_cached_clipboard_restore_delay();
+    let delay_ms = nite_core::settings::Settings::default_clipboard_restore_delay_ms();
     let post_paste_wait = Duration::from_millis(delay_ms as u64);
 
     let mut clipboard = match crate::platform::get_clipboard_manager() {

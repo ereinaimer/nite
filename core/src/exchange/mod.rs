@@ -63,7 +63,6 @@ pub struct TriggerExport {
     pub script: Option<ScriptExport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<AssetExport>,
-    #[serde(default)]
     pub aliases: Vec<AliasExport>,
 }
 
@@ -294,7 +293,11 @@ mod tests {
             tags: vec!["daily".to_string()],
             script: None,
             assets: Vec::new(),
-            aliases: vec![],
+            aliases: vec![AliasExport {
+                invocation_type: InvocationType::Word,
+                invocation: "gm".to_string(),
+                require_confirmation: false,
+            }],
         }]);
 
         let encoded = crate::exchange::export::encode_exchange_blob(&payload, None).unwrap();
@@ -337,7 +340,11 @@ mod tests {
             tags: vec![],
             script: None,
             assets: Vec::new(),
-            aliases: vec![],
+            aliases: vec![AliasExport {
+                invocation_type: InvocationType::Word,
+                invocation: "gm".to_string(),
+                require_confirmation: false,
+            }],
         }]);
         assert!(payload_contains_run_variables(&payload));
 
@@ -472,7 +479,8 @@ mod tests {
                     "action_type": "text",
                     "is_enabled": true,
                     "target_os": "all",
-                    "tags": []
+                    "tags": [],
+                    "aliases": [{"invocation_type": "word", "invocation": "gm"}]
                 }]
             }"#,
         )
@@ -494,7 +502,8 @@ mod tests {
                     "action_type": "text",
                     "is_enabled": true,
                     "target_os": "all",
-                    "tags": []
+                    "tags": [],
+                    "aliases": [{"invocation_type": "word", "invocation": "gm"}]
                 }]
             }"#,
         )

@@ -308,21 +308,6 @@ pub fn resolve_time(raw: &str) -> Option<String> {
     format_temporal(dt, format_str).ok()
 }
 
-/// Fallback compatibility resolver for legacy tests.
-pub fn resolve(raw: &str) -> Option<String> {
-    let raw_trimmed = raw.trim();
-    if raw_trimmed.starts_with("time") {
-        let rest = raw_trimmed.strip_prefix("time").unwrap().trim();
-        resolve_time(rest)
-    } else {
-        let rest = raw_trimmed
-            .strip_prefix("date")
-            .unwrap_or(raw_trimmed)
-            .trim();
-        resolve_date(rest)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

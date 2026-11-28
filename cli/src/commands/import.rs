@@ -158,7 +158,11 @@ mod tests {
             tags: vec![],
             script: None,
             assets: Vec::new(),
-            aliases: vec![],
+            aliases: vec![nite_core::exchange::AliasExport {
+                invocation_type: nite_core::db::crud::InvocationType::Word,
+                invocation: "gm".to_string(),
+                require_confirmation: false,
+            }],
         }
     }
 

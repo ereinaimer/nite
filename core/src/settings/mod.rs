@@ -91,84 +91,22 @@ pub fn get_cached_inline_datetime_format() -> String {
         .unwrap_or_else(|| "MMMM D, YYYY 'at' h:mm A".to_string())
 }
 
-pub fn set_cached_inline_datetime_date_format(f: String) {
-    set_cached_inline_date_format(f);
-}
-
 pub fn get_cached_inline_datetime_date_format() -> String {
     get_cached_inline_date_format()
-}
-
-pub fn set_cached_inline_datetime_time_format(f: String) {
-    set_cached_inline_time_format(f);
 }
 
 pub fn get_cached_inline_datetime_time_format() -> String {
     get_cached_inline_time_format()
 }
 
-pub fn set_cached_inline_datetime_datetime_format(f: String) {
-    set_cached_inline_datetime_format(f);
-}
-
 pub fn get_cached_inline_datetime_datetime_format() -> String {
     get_cached_inline_datetime_format()
 }
-
-pub fn set_cached_inline_datetime_dialect(_d: String) {}
 
 pub fn get_cached_inline_datetime_dialect() -> String {
     crate::engine::dates::detect_locale_dialect().to_string()
 }
 
-// Deprecated forwarders for removed settings caches
-pub fn set_cached_scripts_enabled(_enabled: bool) {}
-pub fn get_cached_scripts_enabled() -> bool {
-    true
-}
-pub fn set_cached_inline_emoji_enabled(_enabled: bool) {}
-pub fn get_cached_inline_emoji_enabled() -> bool {
-    true
-}
-pub fn set_cached_inline_emoji_trigger_char(_c: char) {}
-pub fn get_cached_inline_emoji_trigger_char() -> char {
-    ':'
-}
-pub fn set_cached_inline_case_transform_enabled(_enabled: bool) {}
-pub fn get_cached_inline_case_transform_enabled() -> bool {
-    true
-}
-pub fn set_cached_script_timeout(_timeout: u32) {}
-pub fn set_cached_clipboard_restore_delay(_delay: u32) {}
-pub fn get_cached_clipboard_restore_delay() -> u32 {
-    Settings::default_clipboard_restore_delay_ms()
-}
-pub fn set_cached_wpm(_wpm: u32) {
-    bump_settings_version();
-}
-pub fn get_cached_wpm() -> u32 {
-    Settings::default_wpm()
-}
-pub fn set_cached_clipboard_history_enabled(_enabled: bool) {}
-pub fn get_cached_clipboard_history_enabled() -> bool {
-    true
-}
-pub fn set_cached_clipboard_history_retention_secs(_secs: u32) {}
-pub fn get_cached_clipboard_history_retention_secs() -> u32 {
-    300
-}
-pub fn set_cached_inline_datetime_enabled(_enabled: bool) {}
-pub fn get_cached_inline_datetime_enabled() -> bool {
-    true
-}
-pub fn set_cached_inline_currency_to_words_enabled(_enabled: bool) {}
-pub fn get_cached_inline_currency_to_words_enabled() -> bool {
-    true
-}
-pub fn set_cached_inline_dictionary_enabled(_enabled: bool) {}
-pub fn get_cached_inline_dictionary_enabled() -> bool {
-    true
-}
 pub fn set_cached_inline_dictionary_mode(mode: InlineDictionaryMode) {
     *CACHED_INLINE_DICTIONARY_MODE.write() = mode;
     bump_settings_version();
@@ -810,19 +748,5 @@ mod tests {
         assert_eq!(Settings::resolve_key("voice_device"), "voice_input_device");
         assert_eq!(Settings::resolve_key("mic"), "voice_input_device");
         assert_eq!(Settings::resolve_key("microphone"), "voice_input_device");
-    }
-
-    #[test]
-    fn test_script_timeout_returns_constant_15_seconds() {
-        set_cached_script_timeout(0);
-        assert_eq!(
-            Settings::get_script_timeout(),
-            Some(std::time::Duration::from_secs(15))
-        );
-        set_cached_script_timeout(60);
-        assert_eq!(
-            Settings::get_script_timeout(),
-            Some(std::time::Duration::from_secs(15))
-        );
     }
 }

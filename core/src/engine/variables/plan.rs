@@ -1048,11 +1048,9 @@ mod tests {
     }
 
     #[test]
-    fn test_plan_inline_run_unconditional_regardless_of_cached_setting() {
-        crate::settings::set_cached_scripts_enabled(false);
+    fn test_plan_inline_run_unconditional() {
         let plan = ExecutionPlan::compile("run [run \"echo hi\"]");
         let actual = plan.evaluate(&ArgMap::default(), None, ExpansionOrigin::User);
-        crate::settings::set_cached_scripts_enabled(true);
 
         assert_eq!(actual.steps.len(), 2);
         assert!(matches!(actual.steps[1], ExpansionStep::InlineRun(_, _)));

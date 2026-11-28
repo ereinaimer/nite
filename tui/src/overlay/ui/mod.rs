@@ -312,12 +312,6 @@ pub(crate) fn import_field_at(
 }
 
 fn incoming_alias_lines(incoming: &TriggerExport) -> Vec<String> {
-    if incoming.aliases.is_empty() {
-        return vec![alias_line(
-            incoming.trigger_type.as_db_str(),
-            &incoming.trigger,
-        )];
-    }
     incoming
         .aliases
         .iter()
@@ -523,17 +517,6 @@ mod tests {
         assert_eq!(
             existing_alias_lines(&existing_fixture()),
             vec!["word: hi".to_string(), "voice: say hi".to_string()]
-        );
-    }
-
-    #[test]
-    fn legacy_incoming_without_aliases_falls_back_to_single_trigger() {
-        let mut incoming = incoming_fixture();
-        incoming.aliases.clear();
-
-        assert_eq!(
-            incoming_alias_lines(&incoming),
-            vec!["word: hi".to_string()]
         );
     }
 }

@@ -163,14 +163,14 @@ mod tests {
         unsafe { std::env::set_var("NITE_DATA_DIR", temp_dir.path()) };
         let _env_guard = EnvVarGuard("NITE_DATA_DIR");
 
-        nite_core::settings::set_cached_wpm(nite_core::settings::get_cached_wpm());
+        nite_core::settings::set_cached_audio_volume(nite_core::settings::get_cached_audio_volume());
         let version = nite_core::settings::settings_version();
         assert!(
             TraySettings::load_quick_settings_if_changed(version).is_none(),
             "same version must skip the database read"
         );
 
-        nite_core::settings::set_cached_wpm(nite_core::settings::get_cached_wpm());
+        nite_core::settings::set_cached_audio_volume(nite_core::settings::get_cached_audio_volume());
         let (instant, boot) = TraySettings::load_quick_settings();
         let changed = TraySettings::load_quick_settings_if_changed(version)
             .expect("bumped version must reload");

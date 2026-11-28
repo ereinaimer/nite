@@ -41,6 +41,3 @@ pub fn set_user_tier(conn: &Connection, tier: UserTier) -> Result<()> {
     crate::system::rpc::notify_daemon_reload();
     Ok(())
 }
-
-/// Re-export set_trigger_enabled from triggers module for backward compatibility.
-pub use super::triggers::set_trigger_enabled;

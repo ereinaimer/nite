@@ -29,7 +29,6 @@ const WRAPPED_DEK_LEN: usize = KEY_LEN + 16;
 const FLAG_HAS_PASSWORD: u8 = 0x01;
 const MIN_NOPW_BLOB_LEN: usize = 4 + 1 + NONCE_LEN + NONCE_LEN + WRAPPED_DEK_LEN + 16;
 const MIN_PW_BLOB_LEN: usize = 4 + 1 + SALT_LEN + NONCE_LEN + NONCE_LEN + WRAPPED_DEK_LEN + 16;
-const MIN_LEGACY_PW_BLOB_LEN: usize = MIN_PW_BLOB_LEN + NONCE_LEN + WRAPPED_DEK_LEN;
 
 pub const MIN_EXPORT_PASSWORD_LEN: usize = 8;
 
@@ -82,7 +81,7 @@ pub fn encrypt(plaintext: &[u8], password: Option<&str>) -> crate::Result<Vec<u8
     let payload_nonce: [u8; NONCE_LEN] = random();
     let payload_ct = seal(&dek, &payload_nonce, plaintext)?;
 
-    let mut blob = Vec::with_capacity(payload_ct.len() + MIN_LEGACY_PW_BLOB_LEN);
+    let mut blob = Vec::with_capacity(payload_ct.len() + MIN_PW_BLOB_LEN);
     blob.extend_from_slice(&super::NITE_MAGIC);
     blob.push(if has_password { FLAG_HAS_PASSWORD } else { 0 });
 
@@ -146,7 +145,7 @@ pub fn decrypt(blob: &[u8], password: Option<&str>) -> crate::Result<Vec<u8>> {
         let pw = password.unwrap_or("");
         let mut pw_key = derive_key(pw, salt)?;
 
-        // Try standard standalone password layout first:
+        // Standard standalone password layout:
         // salt (16) + payload_nonce (12) + nonce_p (12) + wrap_pw (48) + payload_ct
         let offset_p = 5 + SALT_LEN + NONCE_LEN;
         let nonce_p: [u8; NONCE_LEN] = blob[offset_p..offset_p + NONCE_LEN]
@@ -155,34 +154,17 @@ pub fn decrypt(blob: &[u8], password: Option<&str>) -> crate::Result<Vec<u8>> {
         let wrap_pw = &blob[offset_p + NONCE_LEN..offset_p + NONCE_LEN + WRAPPED_DEK_LEN];
         let payload_ct = &blob[offset_p + NONCE_LEN + WRAPPED_DEK_LEN..];
 
-        match open(&pw_key, &nonce_p, wrap_pw) {
-            Ok(dek_bytes) => {
-                let plain = open(&dek_bytes, &payload_nonce, payload_ct)?;
+        let dek_bytes = match open(&pw_key, &nonce_p, wrap_pw) {
+            Ok(dek) => {
                 pw_key.zeroize();
-                Ok(plain)
+                dek
             }
             Err(_) => {
-                // If standard layout fails, check if this is a legacy file with embedded wrap_app:
-                // salt (16) + payload_nonce (12) + nonce_a (12) + wrap_app (48) + legacy_nonce_p (12) + legacy_wrap_pw (48) + payload_ct
-                if blob.len() >= MIN_LEGACY_PW_BLOB_LEN {
-                    let leg_offset_p = offset_p + NONCE_LEN + WRAPPED_DEK_LEN;
-                    let leg_nonce_p: [u8; NONCE_LEN] = blob[leg_offset_p..leg_offset_p + NONCE_LEN]
-                        .try_into()
-                        .map_err(|_| crate::Error::Config("Invalid nonce length".to_string()))?;
-                    let leg_wrap_pw =
-                        &blob[leg_offset_p + NONCE_LEN..leg_offset_p + NONCE_LEN + WRAPPED_DEK_LEN];
-                    let leg_payload_ct = &blob[leg_offset_p + NONCE_LEN + WRAPPED_DEK_LEN..];
-
-                    if let Ok(leg_dek_bytes) = open(&pw_key, &leg_nonce_p, leg_wrap_pw) {
-                        let plain = open(&leg_dek_bytes, &payload_nonce, leg_payload_ct)?;
-                        pw_key.zeroize();
-                        return Ok(plain);
-                    }
-                }
                 pw_key.zeroize();
-                Err(crate::Error::Config("wrong password".to_string()))
+                return Err(crate::Error::Config("wrong password".to_string()));
             }
-        }
+        };
+        open(&dek_bytes, &payload_nonce, payload_ct)
     } else {
         if blob.len() < MIN_NOPW_BLOB_LEN {
             return Err(crate::Error::Config("encrypted file too short".to_string()));
@@ -405,52 +387,5 @@ mod tests {
                 assert!(open(&dek, &payload_nonce, payload_ct).is_err());
             }
         }
-    }
-
-    #[test]
-    fn legacy_dual_wrapped_backup_requires_password_and_decrypts() {
-        let plaintext = b"legacy backup data payload";
-        let pw = "legacy_password_123";
-
-        // Construct a legacy dual-wrapped blob manually
-        let mut dek: [u8; KEY_LEN] = random();
-        let payload_nonce: [u8; NONCE_LEN] = random();
-        let payload_ct = seal(&dek, &payload_nonce, plaintext).unwrap();
-
-        let salt: [u8; SALT_LEN] = random();
-        let mut pw_key = derive_key(pw, &salt).unwrap();
-        let nonce_p: [u8; NONCE_LEN] = random();
-        let wrap_pw = seal(&pw_key, &nonce_p, &dek).unwrap();
-        pw_key.zeroize();
-
-        let nonce_a: [u8; NONCE_LEN] = random();
-        let mut app = app_key();
-        let wrap_app = seal(&app, &nonce_a, &dek).unwrap();
-        app.zeroize();
-        dek.zeroize();
-
-        // Legacy format: TAU\0 + FLAG_HAS_PASSWORD + salt + payload_nonce + nonce_a + wrap_app + nonce_p + wrap_pw + payload_ct
-        let mut legacy_blob = Vec::new();
-        legacy_blob.extend_from_slice(&crate::exchange::NITE_MAGIC);
-        legacy_blob.push(FLAG_HAS_PASSWORD);
-        legacy_blob.extend_from_slice(&salt);
-        legacy_blob.extend_from_slice(&payload_nonce);
-        legacy_blob.extend_from_slice(&nonce_a);
-        legacy_blob.extend_from_slice(&wrap_app);
-        legacy_blob.extend_from_slice(&nonce_p);
-        legacy_blob.extend_from_slice(&wrap_pw);
-        legacy_blob.extend_from_slice(&payload_ct);
-
-        // Decrypt without password must fail
-        let err = decrypt(&legacy_blob, None).unwrap_err();
-        assert!(err.to_string().contains("password required"));
-
-        // Decrypt with wrong password must fail
-        let err_wrong = decrypt(&legacy_blob, Some("wrong_password")).unwrap_err();
-        assert_eq!(err_wrong.to_string(), "wrong password");
-
-        // Decrypt with correct password must succeed
-        let decrypted = decrypt(&legacy_blob, Some(pw)).unwrap();
-        assert_eq!(decrypted, plaintext);
     }
 }

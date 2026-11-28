@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::crud::triggers::{InvocationType, NewEntry, create_entry};
+use crate::db::crud::triggers::{InvocationType, NewEntry, create_entry, set_trigger_enabled};
 use crate::db::crud::workspaces::create_workspace;
 use crate::db::init::ensure_schema;
 use rusqlite::Connection;

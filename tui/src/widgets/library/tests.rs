@@ -1003,7 +1003,11 @@ fn run_variables_exchange_file() -> std::path::PathBuf {
         tags: vec![],
         script: None,
         assets: vec![],
-        aliases: vec![],
+        aliases: vec![nite_core::exchange::AliasExport {
+            invocation_type: InvocationType::Word,
+            invocation: ";rwv".to_string(),
+            require_confirmation: false,
+        }],
     };
     let blob = nite_core::exchange::encode_exchange_blob(
         &nite_core::exchange::ExchangePayload::new(vec![trigger]),

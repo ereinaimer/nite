@@ -212,10 +212,8 @@ fn test_finalize_inline_run_with_transformers() {
 }
 
 #[test]
-fn test_finalize_inline_run_unconditional_regardless_of_cached_setting() {
-    crate::settings::set_cached_scripts_enabled(false);
+fn test_finalize_inline_run_unconditional() {
     let res = finalize("echo [run \"echo hi\"]", None);
-    crate::settings::set_cached_scripts_enabled(true);
 
     assert_eq!(res.steps.len(), 2);
     assert!(matches!(res.steps[1], ExpansionStep::InlineRun(_, _)));
