@@ -5,9 +5,7 @@ pub mod pipe_security;
 pub mod power;
 pub mod veh;
 
-pub use active_window::{
-    is_foreground_window_elevated_or_restricted, wait_for_foreground_window_idle,
-};
+pub use active_window::is_foreground_window_elevated_or_restricted;
 
 /// Unique signature stamped in `KEYBDINPUT.dwExtraInfo` and `MOUSEINPUT.dwExtraInfo`
 /// so Nite's low-level hooks can identify and ignore its own simulated inputs.

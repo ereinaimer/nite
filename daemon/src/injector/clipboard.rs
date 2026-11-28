@@ -225,6 +225,63 @@ pub(super) fn prepare_clipboard_for_expansion(
     }
 }
 
+/// Restores the user's original clipboard content onto `clip` with optional payload guard.
+///
+/// If `expected_payload` is provided and the clipboard currently contains something
+/// different from `expected_payload` (e.g. user initiated a `Ctrl+C` while expansion ran),
+/// the restore is skipped to avoid destroying the user's fresh copy.
+pub(super) fn restore_clipboard_guarded_with(
+    clip: &mut impl ClipboardManager,
+    expected_payload: Option<&str>,
+    original: &str,
+    captured_gen: u64,
+) {
+    let _timer_guard = HighResolutionTimerGuard::acquire();
+    // Pre-restore integrity check: if the clipboard was changed externally (e.g. by user Ctrl+C),
+    // preserve the user's fresh copy and do not overwrite it with old clipboard data.
+    if let Some(expected) = expected_payload
+        && !expected.is_empty()
+        && let Ok(ref current) = clip.get_text()
+        && !current.is_empty()
+        && current != expected
+    {
+        tracing::debug!(
+            "Clipboard changed externally during expansion; preserving fresh user copy"
+        );
+        return;
+    }
+
+    // Write original text back with progressive retry on lock contention
+    let set_success = poll_clipboard_progressive(captured_gen, || match clip.set_text(original) {
+        Ok(()) => Ok(true),
+        Err(_) => Ok(false),
+    });
+
+    if let Err(e) = set_success {
+        tracing::debug!("Clipboard restore aborted: {}", e);
+        return;
+    }
+
+    // Poll to verify clipboard was restored correctly
+    let mut actual = String::new();
+    let success = poll_clipboard_progressive(captured_gen, || match clip.get_text() {
+        Ok(ref text) if text == original => Ok(true),
+        Ok(text) => {
+            actual = text;
+            Ok(false)
+        }
+        Err(_) => Ok(false),
+    })
+    .unwrap_or(false);
+
+    if !success && (captured_gen == 0 || !is_aborted(captured_gen)) {
+        error!(
+            "Clipboard restore verify failed after polling: expected {:?}, got {:?}",
+            original, actual
+        );
+    }
+}
+
 /// Restores the user's original clipboard content with optional payload guard.
 ///
 /// If `expected_payload` is provided and the clipboard currently contains something
@@ -238,50 +295,7 @@ pub(super) fn restore_clipboard_guarded(
     let _timer_guard = HighResolutionTimerGuard::acquire();
     match crate::platform::get_clipboard_manager() {
         Ok(mut clip) => {
-            // Pre-restore integrity check: if the clipboard was changed externally (e.g. by user Ctrl+C),
-            // preserve the user's fresh copy and do not overwrite it with old clipboard data.
-            if let Some(expected) = expected_payload
-                && !expected.is_empty()
-                && let Ok(ref current) = clip.get_text()
-                && !current.is_empty()
-                && current != expected
-            {
-                tracing::debug!(
-                    "Clipboard changed externally during expansion; preserving fresh user copy"
-                );
-                return;
-            }
-
-            // Write original text back with progressive retry on lock contention
-            let set_success =
-                poll_clipboard_progressive(captured_gen, || match clip.set_text(original) {
-                    Ok(()) => Ok(true),
-                    Err(_) => Ok(false),
-                });
-
-            if let Err(e) = set_success {
-                tracing::debug!("Clipboard restore aborted: {}", e);
-                return;
-            }
-
-            // Poll to verify clipboard was restored correctly
-            let mut actual = String::new();
-            let success = poll_clipboard_progressive(captured_gen, || match clip.get_text() {
-                Ok(ref text) if text == original => Ok(true),
-                Ok(text) => {
-                    actual = text;
-                    Ok(false)
-                }
-                Err(_) => Ok(false),
-            })
-            .unwrap_or(false);
-
-            if !success && (captured_gen == 0 || !is_aborted(captured_gen)) {
-                error!(
-                    "Clipboard restore verify failed after polling: expected {:?}, got {:?}",
-                    original, actual
-                );
-            }
+            restore_clipboard_guarded_with(&mut clip, expected_payload, original, captured_gen);
         }
         Err(e) => {
             error!("Failed to get clipboard manager: {}", e);

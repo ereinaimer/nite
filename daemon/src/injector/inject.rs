@@ -10,7 +10,7 @@ use nite_core::engine::variables::ExpansionStep;
 use nite_core::keys::MouseButton;
 
 use super::clipboard::{
-    prepare_clipboard_for_expansion, restore_clipboard, restore_clipboard_guarded,
+    prepare_clipboard_for_expansion, restore_clipboard, restore_clipboard_guarded_with,
 };
 use super::gate::{InjectionFlagGuard, capture_generation, inject_mutex, is_aborted};
 
@@ -70,7 +70,25 @@ fn abortable_sleep(dur: Duration, captured_gen: u64) {
     }
 }
 
-#[allow(clippy::needless_return)]
+fn post_paste_wait_duration() -> Duration {
+    let delay_ms = nite_core::settings::Settings::default_clipboard_restore_delay_ms();
+    Duration::from_millis(delay_ms as u64)
+}
+
+fn wait_after_paste(post_paste_wait: Duration, captured_gen: u64) {
+    let _timer_guard = super::clipboard::HighResolutionTimerGuard::acquire();
+    if captured_gen != 0 {
+        abortable_sleep(post_paste_wait, captured_gen);
+    } else {
+        thread::sleep(post_paste_wait);
+    }
+}
+
+fn paste_and_wait(post_paste_wait: Duration, captured_gen: u64) {
+    crate::platform::get_injector().simulate_paste();
+    wait_after_paste(post_paste_wait, captured_gen);
+}
+
 pub fn inject_text_segment(
     text: &str,
     original_clipboard: &Option<String>,
@@ -78,15 +96,31 @@ pub fn inject_text_segment(
     inject_text_segment_with_gen(text, original_clipboard, 0)
 }
 
-#[allow(clippy::needless_return)]
 fn inject_text_segment_with_gen(
     text: &str,
     original_clipboard: &Option<String>,
     captured_gen: u64,
 ) -> TextSegmentInjection {
+    inject_text_segment_with(
+        text,
+        original_clipboard,
+        captured_gen,
+        crate::platform::get_clipboard_manager,
+    )
+}
+
+fn inject_text_segment_with<C, F>(
+    text: &str,
+    original_clipboard: &Option<String>,
+    captured_gen: u64,
+    make_clipboard: F,
+) -> TextSegmentInjection
+where
+    C: ClipboardManager,
+    F: FnOnce() -> Result<C, String>,
+{
     let injected_chars = text.chars().count();
-    let delay_ms = nite_core::settings::Settings::default_clipboard_restore_delay_ms();
-    let post_paste_wait = Duration::from_millis(delay_ms as u64);
+    let post_paste_wait = post_paste_wait_duration();
 
     // On Linux, check if direct typing must be used (no display)
     #[cfg(target_os = "linux")]
@@ -99,7 +133,7 @@ fn inject_text_segment_with_gen(
     }
 
     // Normal clipboard-based injection
-    let mut clipboard = match crate::platform::get_clipboard_manager() {
+    let mut clipboard = match make_clipboard() {
         Ok(c) => c,
         Err(e) => {
             error!("Failed to initialize clipboard: {}", e);
@@ -117,23 +151,14 @@ fn inject_text_segment_with_gen(
 
     if original_clipboard.is_none() {
         crate::platform::get_injector().pre_release_modifiers();
-        match prepare_clipboard_for_expansion(&mut clipboard, text, captured_gen) {
+        return match prepare_clipboard_for_expansion(&mut clipboard, text, captured_gen) {
             Ok(orig) => {
-                crate::platform::get_injector().simulate_paste();
-                #[cfg(windows)]
-                {
-                    crate::platform::windows::wait_for_foreground_window_idle(delay_ms);
-                }
-                if captured_gen != 0 {
-                    abortable_sleep(post_paste_wait, captured_gen);
-                } else {
-                    thread::sleep(post_paste_wait);
-                }
-                return TextSegmentInjection {
+                paste_and_wait(post_paste_wait, captured_gen);
+                TextSegmentInjection {
                     original_clipboard: Some(orig),
                     injected_chars,
                     success: true,
-                };
+                }
             }
             Err(e) => {
                 #[cfg(target_os = "linux")]
@@ -142,7 +167,7 @@ fn inject_text_segment_with_gen(
                         "Clipboard expansion failed (verify mismatch or permission issue: {}). Falling back to direct typing.",
                         e
                     );
-                    return linux_direct_typing(text, original_clipboard, injected_chars);
+                    linux_direct_typing(text, original_clipboard, injected_chars)
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -151,66 +176,61 @@ fn inject_text_segment_with_gen(
                     } else {
                         error!("Could not prepare clipboard before paste: {}", e);
                     }
-                    return TextSegmentInjection::default();
+                    TextSegmentInjection::default()
                 }
             }
+        };
+    }
+
+    let is_html = nite_core::utils::html::has_html_tags(text);
+    let expected = if is_html {
+        let plaintext = nite_core::utils::html::strip_html(text);
+        if let Err(e) = clipboard.set_html(text, &plaintext) {
+            error!("Failed to set HTML clipboard for text segment: {}", e);
+            return TextSegmentInjection {
+                original_clipboard: original_clipboard.clone(),
+                injected_chars: 0,
+                success: false,
+            };
         }
+        plaintext
     } else {
-        let is_html = nite_core::utils::html::has_html_tags(text);
-        let expected = if is_html {
-            let plaintext = nite_core::utils::html::strip_html(text);
-            if let Err(e) = clipboard.set_html(text, &plaintext) {
-                error!("Failed to set HTML clipboard for text segment: {}", e);
-                return TextSegmentInjection {
-                    original_clipboard: original_clipboard.clone(),
-                    injected_chars: 0,
-                    success: false,
-                };
-            }
-            plaintext
-        } else {
-            if let Err(e) = clipboard.set_text(text) {
-                error!("Failed to set clipboard for text segment: {}", e);
-                return TextSegmentInjection {
-                    original_clipboard: original_clipboard.clone(),
-                    injected_chars: 0,
-                    success: false,
-                };
-            }
-            text.to_string()
-        };
-
-        // Micro-yield check to ensure clipboard updated before paste
-        super::clipboard::verify_clipboard_equals(&mut clipboard, &expected);
-
-        crate::platform::get_injector().simulate_paste();
-        #[cfg(windows)]
-        {
-            crate::platform::windows::wait_for_foreground_window_idle(delay_ms);
+        if let Err(e) = clipboard.set_text(text) {
+            error!("Failed to set clipboard for text segment: {}", e);
+            return TextSegmentInjection {
+                original_clipboard: original_clipboard.clone(),
+                injected_chars: 0,
+                success: false,
+            };
         }
-        if captured_gen != 0 {
-            abortable_sleep(post_paste_wait, captured_gen);
-        } else {
-            thread::sleep(post_paste_wait);
-        }
-        return TextSegmentInjection {
-            original_clipboard: original_clipboard.clone(),
-            injected_chars,
-            success: true,
-        };
+        text.to_string()
+    };
+
+    // Micro-yield check to ensure clipboard updated before paste
+    super::clipboard::verify_clipboard_equals(&mut clipboard, &expected);
+
+    paste_and_wait(post_paste_wait, captured_gen);
+    TextSegmentInjection {
+        original_clipboard: original_clipboard.clone(),
+        injected_chars,
+        success: true,
     }
 }
 
-fn inject_image_segment_with_gen(
+fn inject_image_segment_with<C, F>(
     bytes: &[u8],
     mime_type: &str,
     original_clipboard: &Option<String>,
     captured_gen: u64,
-) -> TextSegmentInjection {
-    let delay_ms = nite_core::settings::Settings::default_clipboard_restore_delay_ms();
-    let post_paste_wait = Duration::from_millis(delay_ms as u64);
+    make_clipboard: F,
+) -> TextSegmentInjection
+where
+    C: ClipboardManager,
+    F: FnOnce() -> Result<C, String>,
+{
+    let post_paste_wait = post_paste_wait_duration();
 
-    let mut clipboard = match crate::platform::get_clipboard_manager() {
+    let mut clipboard = match make_clipboard() {
         Ok(c) => c,
         Err(e) => {
             error!("Failed to initialize clipboard for image injection: {}", e);
@@ -255,16 +275,7 @@ fn inject_image_segment_with_gen(
     }
 
     thread::sleep(Duration::from_millis(50));
-    crate::platform::get_injector().simulate_paste();
-    #[cfg(windows)]
-    {
-        crate::platform::windows::wait_for_foreground_window_idle(delay_ms);
-    }
-    if captured_gen != 0 {
-        abortable_sleep(post_paste_wait, captured_gen);
-    } else {
-        thread::sleep(post_paste_wait);
-    }
+    paste_and_wait(post_paste_wait, captured_gen);
 
     TextSegmentInjection {
         original_clipboard: Some(orig),
@@ -428,6 +439,9 @@ fn extract_nav_steps(steps: &[ExpansionStep]) -> Option<(usize, usize)> {
     Some((left_nav, right_nav))
 }
 
+#[cfg(windows)]
+const SMALL_TYPE_LIMIT: usize = 500;
+#[cfg(not(windows))]
 const SMALL_TYPE_LIMIT: usize = 32;
 
 pub fn inject_expansion(
@@ -451,6 +465,26 @@ fn inject_expansion_inner(
     spinner_style: nite_core::settings::SpinnerStyle,
     force_paste: bool,
 ) -> InjectionReport {
+    inject_expansion_with_clipboard(
+        steps,
+        delete_count,
+        spinner_style,
+        force_paste,
+        crate::platform::get_clipboard_manager,
+    )
+}
+
+pub(super) fn inject_expansion_with_clipboard<C, F>(
+    steps: Vec<ExpansionStep>,
+    delete_count: usize,
+    spinner_style: nite_core::settings::SpinnerStyle,
+    force_paste: bool,
+    mut make_clipboard: F,
+) -> InjectionReport
+where
+    C: ClipboardManager,
+    F: FnMut() -> Result<C, String>,
+{
     let requires_keys = expansion_requires_keystrokes(&steps, delete_count);
     let _state_guard = if requires_keys {
         Some(InjectionFlagGuard::begin())
@@ -482,7 +516,9 @@ fn inject_expansion_inner(
         crate::platform::get_injector().pre_release_modifiers();
     }
 
-    // Fast-Path: Single-segment plain text <= SMALL_TYPE_LIMIT characters without newlines (supporting \t and cursor navigation) bypassing clipboard
+    // Fast-Path: Single-segment plain text <= SMALL_TYPE_LIMIT characters (500 on Windows via
+    // atomic SendInput batch; 32 elsewhere) without newlines (\n/\r) — newlines stay on
+    // clipboard paste so code-editor auto-indentation does not mangle multiline expansions.
     if !force_paste
         && let Some(ExpansionStep::Text(text)) = steps.first()
         && text.chars().count() <= SMALL_TYPE_LIMIT
@@ -503,6 +539,10 @@ fn inject_expansion_inner(
         };
     }
 
+    // Keep 1ms timer resolution across clipboard polling, abortable_sleep chunks,
+    // and INTER_STEP_DELAY_MS sleeps while sparing fast-path injections timer setup.
+    let _timer_guard = super::clipboard::HighResolutionTimerGuard::acquire();
+
     // On Linux, give the OS a moment to register the released modifiers before typing starts.
     #[cfg(target_os = "linux")]
     thread::sleep(Duration::from_millis(10));
@@ -513,15 +553,15 @@ fn inject_expansion_inner(
     // nothing pasted. Only when the expansion starts with text, so leading
     // delays or scripts never hold the user's clipboard hostage. Linux keeps
     // its per-segment direct-typing fallback.
-    let mut original_clipboard: Option<String> = None;
     #[cfg(not(target_os = "linux"))]
-    if let Some(ExpansionStep::Text(first_text)) = steps.first()
+    let (mut original_clipboard, pre_flighted_first) = if let Some(ExpansionStep::Text(first_text)) =
+        steps.first()
         && !first_text.is_empty()
     {
-        match crate::platform::get_clipboard_manager() {
+        match make_clipboard() {
             Ok(mut clipboard) => {
                 match prepare_clipboard_for_expansion(&mut clipboard, first_text, captured_gen) {
-                    Ok(orig) => original_clipboard = Some(orig),
+                    Ok(orig) => (Some(orig), true),
                     Err(e) => {
                         warn!("Clipboard pre-flight failed ({e}); trigger left intact");
                         return InjectionReport {
@@ -536,7 +576,11 @@ fn inject_expansion_inner(
                 return InjectionReport::default();
             }
         }
-    }
+    } else {
+        (None, false)
+    };
+    #[cfg(target_os = "linux")]
+    let (mut original_clipboard, pre_flighted_first): (Option<String>, bool) = (None, false);
 
     // Last-moment abort check before the backspaces: a physical keypress that
     // landed during pre-flight must not cost the user their trigger.
@@ -577,8 +621,21 @@ fn inject_expansion_inner(
         match step {
             ExpansionStep::Text(text) => {
                 last_clipboard_payload = Some(text.clone());
-                let injection =
-                    inject_text_segment_with_gen(text, &original_clipboard, captured_gen);
+                let injection = if i == 0 && pre_flighted_first {
+                    paste_and_wait(post_paste_wait_duration(), captured_gen);
+                    TextSegmentInjection {
+                        original_clipboard: original_clipboard.clone(),
+                        injected_chars: text.chars().count(),
+                        success: true,
+                    }
+                } else {
+                    inject_text_segment_with(
+                        text,
+                        &original_clipboard,
+                        captured_gen,
+                        &mut make_clipboard,
+                    )
+                };
                 report.successful_chars = report
                     .successful_chars
                     .saturating_add(injection.injected_chars);
@@ -596,11 +653,12 @@ fn inject_expansion_inner(
             }
             ExpansionStep::Image(bytes, mime_type) => {
                 last_clipboard_payload = None;
-                let injection = inject_image_segment_with_gen(
+                let injection = inject_image_segment_with(
                     bytes,
                     mime_type,
                     &original_clipboard,
                     captured_gen,
+                    &mut make_clipboard,
                 );
                 report.successful_chars = report
                     .successful_chars
@@ -664,7 +722,12 @@ fn inject_expansion_inner(
                             let out: String = output;
                             if !out.is_empty() {
                                 last_clipboard_payload = Some(out.clone());
-                                let injection = inject_text_segment(&out, &original_clipboard);
+                                let injection = inject_text_segment_with(
+                                    &out,
+                                    &original_clipboard,
+                                    0,
+                                    &mut make_clipboard,
+                                );
                                 report.successful_chars = report
                                     .successful_chars
                                     .saturating_add(injection.injected_chars);
@@ -715,7 +778,12 @@ fn inject_expansion_inner(
                         Ok(output) => {
                             if !output.is_empty() {
                                 last_clipboard_payload = Some(output.clone());
-                                let injection = inject_text_segment(&output, &original_clipboard);
+                                let injection = inject_text_segment_with(
+                                    &output,
+                                    &original_clipboard,
+                                    0,
+                                    &mut make_clipboard,
+                                );
                                 report.successful_chars = report
                                     .successful_chars
                                     .saturating_add(injection.injected_chars);
@@ -745,7 +813,19 @@ fn inject_expansion_inner(
 
     // 3. Restore the user's original clipboard (if modified).
     if let Some(ref original) = original_clipboard {
-        restore_clipboard_guarded(last_clipboard_payload.as_deref(), original, captured_gen);
+        match make_clipboard() {
+            Ok(mut clip) => {
+                restore_clipboard_guarded_with(
+                    &mut clip,
+                    last_clipboard_payload.as_deref(),
+                    original,
+                    captured_gen,
+                );
+            }
+            Err(e) => {
+                error!("Failed to get clipboard manager: {}", e);
+            }
+        }
     }
 
     // Panic Release: ensure all modifiers are logically released if keystrokes were involved.

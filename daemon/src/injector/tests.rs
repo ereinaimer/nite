@@ -1022,6 +1022,7 @@ fn test_fast_path_boundary_32_chars_uses_typing() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn test_fast_path_boundary_33_chars_uses_paste() {
     // Headless Linux CI has no display, so injection falls back to direct
@@ -1047,6 +1048,53 @@ fn test_fast_path_boundary_33_chars_uses_paste() {
     assert!(
         fake.recorded().iter().any(|c| c == "paste"),
         "33-char text must take the clipboard path, got {:?}",
+        fake.recorded()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn test_fast_path_boundary_500_chars_uses_typing() {
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fake = crate::platform::test_injector();
+    fake.clear();
+    let text = "a".repeat(500);
+    let steps = vec![nite_core::engine::variables::ExpansionStep::Text(
+        text.clone(),
+    )];
+    let report =
+        super::inject::inject_expansion(steps, 0, nite_core::settings::SpinnerStyle::Braille);
+    assert!(report.completed);
+    assert_eq!(report.successful_chars, 500);
+    assert!(
+        fake.recorded()
+            .iter()
+            .any(|c| c == &format!("expand:0:{text}:0:0")),
+        "500-char text must take the fast path on Windows, got {:?}",
+        fake.recorded()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn test_fast_path_boundary_501_chars_uses_paste() {
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fake = crate::platform::test_injector();
+    fake.clear();
+    let steps = vec![nite_core::engine::variables::ExpansionStep::Text(
+        "a".repeat(501),
+    )];
+    let report =
+        super::inject::inject_expansion(steps, 0, nite_core::settings::SpinnerStyle::Braille);
+    assert!(report.completed);
+    assert_eq!(report.successful_chars, 501);
+    assert!(
+        fake.recorded().iter().any(|c| c == "paste"),
+        "501-char text must take the clipboard path on Windows, got {:?}",
         fake.recorded()
     );
 }
@@ -1097,4 +1145,228 @@ fn verify_clipboard_equals_matches_inline_loop_semantics() {
         "payload"
     ));
     assert_eq!(mismatching.get_count, 5);
+}
+
+#[test]
+fn test_dual_path_routes_cr_multiline_text_to_clipboard_path() {
+    if cfg!(target_os = "linux")
+        && std::env::var("DISPLAY").is_err()
+        && std::env::var("WAYLAND_DISPLAY").is_err()
+    {
+        return;
+    }
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fake = crate::platform::test_injector();
+    fake.clear();
+    let steps = vec![ExpansionStep::Text("line1\rline2".to_string())];
+    let report =
+        super::inject::inject_expansion(steps, 1, nite_core::settings::SpinnerStyle::Braille);
+    assert!(report.completed);
+    assert_eq!(report.successful_chars, 11);
+    assert!(
+        fake.recorded().iter().any(|c| c == "paste"),
+        "CR multiline text must stay on clipboard path, got {:?}",
+        fake.recorded()
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone)]
+struct SharedMockClipboard {
+    state: Arc<std::sync::Mutex<SharedMockClipboardState>>,
+}
+
+#[cfg(not(target_os = "linux"))]
+struct SharedMockClipboardState {
+    text: String,
+    ops: Vec<String>,
+    open_count: usize,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl SharedMockClipboard {
+    fn new(initial: &str) -> Self {
+        Self {
+            state: Arc::new(std::sync::Mutex::new(SharedMockClipboardState {
+                text: initial.to_string(),
+                ops: Vec::new(),
+                open_count: 0,
+            })),
+        }
+    }
+
+    fn record_open(&self) {
+        self.state.lock().expect("mock lock").open_count += 1;
+    }
+
+    fn snapshot(&self) -> (String, Vec<String>, usize) {
+        let guard = self.state.lock().expect("mock lock");
+        (guard.text.clone(), guard.ops.clone(), guard.open_count)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl crate::platform::ClipboardManager for SharedMockClipboard {
+    fn get_text(&mut self) -> Result<String, String> {
+        let mut guard = self.state.lock().expect("mock lock");
+        guard.ops.push("get_text".to_string());
+        Ok(guard.text.clone())
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), String> {
+        let mut guard = self.state.lock().expect("mock lock");
+        guard.ops.push(format!("set_text:{text}"));
+        guard.text = text.to_string();
+        Ok(())
+    }
+
+    fn set_image_file(&mut self, _path: &std::path::Path) -> Result<(), String> {
+        self.state
+            .lock()
+            .expect("mock lock")
+            .ops
+            .push("set_image".to_string());
+        Ok(())
+    }
+
+    fn set_html(&mut self, _html: &str, plaintext: &str) -> Result<(), String> {
+        let mut guard = self.state.lock().expect("mock lock");
+        guard.ops.push(format!("set_html:{plaintext}"));
+        guard.text = plaintext.to_string();
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn preflighted_step_zero_skips_redundant_clipboard_write_and_verify() {
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fake = crate::platform::test_injector();
+    fake.clear();
+
+    let mock = SharedMockClipboard::new("user clip");
+    let steps = vec![ExpansionStep::Text("line1\nline2".to_string())];
+    let report = super::inject::inject_expansion_with_clipboard(
+        steps,
+        3,
+        nite_core::settings::SpinnerStyle::Braille,
+        false,
+        || {
+            mock.record_open();
+            Ok(mock.clone())
+        },
+    );
+
+    assert!(report.completed);
+    assert_eq!(report.successful_chars, 11);
+
+    let (final_text, ops, open_count) = mock.snapshot();
+    assert_eq!(final_text, "user clip");
+    assert_eq!(
+        open_count, 2,
+        "only pre-flight and restore should open clipboard, got ops: {ops:?}"
+    );
+    assert_eq!(
+        ops,
+        vec![
+            "get_text",
+            "set_text:line1\nline2",
+            "get_text",
+            "get_text",
+            "set_text:user clip",
+            "get_text",
+        ]
+    );
+    assert_eq!(
+        fake.recorded(),
+        vec![
+            "pre_release_modifiers",
+            "backspaces:3",
+            "paste",
+            "pre_release_modifiers",
+        ]
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn subsequent_and_unpreflighted_text_steps_still_set_and_verify_clipboard() {
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    // Multi-step: step 0 uses pre-flight, step 1 still writes and verifies its own text.
+    let fake = crate::platform::test_injector();
+    fake.clear();
+    let multi_mock = SharedMockClipboard::new("user clip");
+    let multi_steps = vec![
+        ExpansionStep::Text("line1\nline2".to_string()),
+        ExpansionStep::Text("second".to_string()),
+    ];
+    let multi_report = super::inject::inject_expansion_with_clipboard(
+        multi_steps,
+        2,
+        nite_core::settings::SpinnerStyle::Braille,
+        false,
+        || {
+            multi_mock.record_open();
+            Ok(multi_mock.clone())
+        },
+    );
+    assert!(multi_report.completed);
+    assert_eq!(multi_report.successful_chars, 17);
+    let (multi_text, multi_ops, multi_opens) = multi_mock.snapshot();
+    assert_eq!(multi_text, "user clip");
+    assert_eq!(multi_opens, 3);
+    assert_eq!(
+        multi_ops,
+        vec![
+            "get_text",
+            "set_text:line1\nline2",
+            "get_text",
+            "set_text:second",
+            "get_text",
+            "get_text",
+            "set_text:user clip",
+            "get_text",
+        ]
+    );
+
+    // Un-preflighted (starts with Delay): step 1 runs full set + verify on first text segment.
+    fake.clear();
+    let delayed_mock = SharedMockClipboard::new("user clip");
+    let delayed_steps = vec![
+        ExpansionStep::Delay(0),
+        ExpansionStep::Text("after delay".to_string()),
+    ];
+    let delayed_report = super::inject::inject_expansion_with_clipboard(
+        delayed_steps,
+        0,
+        nite_core::settings::SpinnerStyle::Braille,
+        false,
+        || {
+            delayed_mock.record_open();
+            Ok(delayed_mock.clone())
+        },
+    );
+    assert!(delayed_report.completed);
+    assert_eq!(delayed_report.successful_chars, 11);
+    let (delayed_text, delayed_ops, delayed_opens) = delayed_mock.snapshot();
+    assert_eq!(delayed_text, "user clip");
+    assert_eq!(delayed_opens, 2);
+    assert_eq!(
+        delayed_ops,
+        vec![
+            "get_text",
+            "set_text:after delay",
+            "get_text",
+            "get_text",
+            "set_text:user clip",
+            "get_text",
+        ]
+    );
 }
