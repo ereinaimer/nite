@@ -335,52 +335,18 @@ fn test_voice_trigger_database_crud_lifecycle() {
 }
 
 #[test]
-fn test_phonetic_dictionary_pipeline() {
-    // Lexicon immunity needs the offline DB; seed a temp one so the test is
-    // hermetic and never touches the real data dir. Serialized via TEST_LOCK
-    // since NITE_DATA_DIR and the dictionary connection cache are global.
-    let _lock = nite_core::testing::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _data_dir = TempDataDir::isolated();
-    {
-        use nite_core::settings::{InlineDictionaryMode, set_cached_inline_dictionary_mode};
-        let dict_dir = std::env::var("NITE_DATA_DIR")
-            .map(std::path::PathBuf::from)
-            .expect("NITE_DATA_DIR must be set")
-            .join("dict");
-        std::fs::create_dir_all(&dict_dir).expect("create dict dir");
-        let conn = Connection::open(dict_dir.join("dictionary_lite.db")).expect("open dict db");
-        conn.execute(
-            "CREATE TABLE dictionary (word TEXT PRIMARY KEY, data TEXT)",
-            [],
-        )
-        .expect("create dict table");
-        for w in ["run", "torrent", "now"] {
-            conn.execute("INSERT INTO dictionary (word, data) VALUES (?1, '[]')", [w])
-                .expect("insert dict word");
-        }
-        drop(conn);
-        set_cached_inline_dictionary_mode(InlineDictionaryMode::Lite);
-        nite_core::engine::dictionary::offline::close_cached_connection();
-    }
-    let dict = VoiceDictionary::from_csv("Torine");
-    // Distinct English words like "torrent" or "thirty" are preserved
+fn test_voice_dictionary_preserves_common_words_without_offline_db() {
+    let dict = VoiceDictionary::from_csv("Torine, Kubernetes");
+    // Distinct English words and non-matching terms are preserved
     assert_eq!(dict.apply("run torrent now"), "run torrent now");
+    assert_eq!(dict.apply("I took a train today"), "I took a train today");
     assert_eq!(dict.apply("thirty two"), "thirty two");
 
     // Exact casing is applied
     assert_eq!(dict.apply("run torine now"), "run Torine now");
 
-    // Close typos are corrected
-    assert_eq!(dict.apply("run torin now"), "run Torine now");
-
-    // Exact zero-distance phonetic sound-alike matches are corrected
-    assert_eq!(
-        dict.apply("Dorin is the best text expander in the world"),
-        "Torine is the best text expander in the world"
-    );
-    nite_core::engine::dictionary::offline::close_cached_connection();
+    // High-confidence typo corrections (>= 0.85 similarity) still apply
+    assert_eq!(dict.apply("kubernets cluster"), "Kubernetes cluster");
 }
 
 fn test_voice_invocation(phrase: &str, output: &str) -> nite_core::db::crud::ResolvedInvocation {

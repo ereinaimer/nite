@@ -137,7 +137,7 @@ impl SettingKeyMeta for SettingKey {
                 "Comma-separated language codes for speech recognition candidates (e.g. en, ml, or auto)"
             }
             Self::VoiceDictionary => {
-                "Comma-separated custom vocabulary words for phonetic and fuzzy correction"
+                "Comma-separated custom vocabulary words for speech recognition and fuzzy correction"
             }
             Self::VoiceInputDevice => {
                 "Microphone device name for voice dictation (leave empty for system default)"
