@@ -22,8 +22,6 @@ static CACHED_VOICE_INPUT_DEVICE: parking_lot::RwLock<Option<String>> =
     parking_lot::RwLock::new(None);
 static CACHED_PAUSE_MEDIA_WHILE_DICTATING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
-static CACHED_INLINE_DICTIONARY_MODE: parking_lot::RwLock<InlineDictionaryMode> =
-    parking_lot::RwLock::new(InlineDictionaryMode::Lite);
 
 // Bumped on every cached-settings write so background loops can poll this
 // single counter instead of re-reading the database while idle.
@@ -105,14 +103,6 @@ pub fn get_cached_inline_datetime_datetime_format() -> String {
 
 pub fn get_cached_inline_datetime_dialect() -> String {
     crate::engine::dates::detect_locale_dialect().to_string()
-}
-
-pub fn set_cached_inline_dictionary_mode(mode: InlineDictionaryMode) {
-    *CACHED_INLINE_DICTIONARY_MODE.write() = mode;
-    bump_settings_version();
-}
-pub fn get_cached_inline_dictionary_mode() -> InlineDictionaryMode {
-    *CACHED_INLINE_DICTIONARY_MODE.read()
 }
 
 pub fn set_cached_voice_ptt_hotkey(hotkey: String) {
@@ -290,14 +280,6 @@ impl TuiCursorStyle {
             Self::Underscore => "underscore",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum InlineDictionaryMode {
-    #[default]
-    Lite,
-    Full,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

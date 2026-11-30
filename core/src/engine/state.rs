@@ -322,9 +322,6 @@ impl EngineState {
     pub fn inline_currency_to_words_enabled(&self) -> bool {
         true
     }
-    pub fn inline_dictionary_enabled(&self) -> bool {
-        true
-    }
     pub fn get_inline_date_format(&self) -> String {
         self.inline_date_format.read().clone()
     }

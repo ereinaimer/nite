@@ -2687,22 +2687,6 @@ fn test_ungated_inline_assist_features_suite() {
     );
     eval.reset();
 
-    // 6. Dictionary intent works unconditionally
-    for c in "meaning of serendipity".chars() {
-        eval.process(EngineEvent::Char(c));
-    }
-    let res = eval
-        .process(EngineEvent::ActionKey)
-        .expect("dictionary intent should expand");
-    assert!(matches!(
-        res.follow_up,
-        Some(ExpansionFollowUp::DictionaryLookup {
-            ref word,
-            lookup_type: crate::engine::dictionary::DictionaryLookupType::Meaning,
-        }) if word == "serendipity"
-    ));
-    eval.reset();
-
     // 7. Tab completion works unconditionally
     state.load_actions(vec![(
         "snippet".to_string(),
@@ -2724,4 +2708,28 @@ fn test_ungated_inline_assist_features_suite() {
         .advance_case_variant(crate::engine::CycleDirection::Next)
         .expect("case variant should advance unconditionally");
     assert_eq!(case_rewrite.replacement, "Hello");
+}
+
+#[test]
+fn test_inline_dictionary_phrases_do_not_expand() {
+    let state = Arc::new(EngineState::new());
+    let mut eval = Evaluator::new(state);
+
+    for phrase in [
+        "meaning of serendipity",
+        "what does serendipity mean?",
+        "define ephemeral",
+        "synonyms for happy",
+        "antonyms for dark",
+        "opposites for hot",
+    ] {
+        for c in phrase.chars() {
+            eval.process(EngineEvent::Char(c));
+        }
+        assert!(
+            eval.process(EngineEvent::ActionKey).is_none(),
+            "phrase '{phrase}' must not trigger inline dictionary expansion"
+        );
+        eval.reset();
+    }
 }
