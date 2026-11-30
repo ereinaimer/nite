@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Voice Gateway Architecture**: Routed voice dictation through an authenticated cloud gateway, eliminating manual API key configuration.
 - **Shell and Network Simplification**: Replaced language-specific script tags with native shell execution and synchronous local network IP resolution.
 - **Streamlined Settings Architecture**: Compacted configuration down to 19 essential user preferences, standardized date and time formatting keys, and internalized timing heuristics.
-- **Inline Assist Standardization**: Enable emoji, date/time, timezone, currency words, dictionary lookup, and tab completion assist features unconditionally.
+- **Inline Assist Standardization**: Enable emoji, date/time, timezone, currency words, and tab completion assist features unconditionally.
 - **Snippet Sync Batching**: Coalesce burst offline edits into single queue items and upload multiple snippets in bulk requests.
 - **Unconditional Factory Reset Logout**: Automatically flush pending changes with retries and perform a complete local wipe on logout.
 - **Login Terminal Experience**: Prevent redundant authentication flows when already signed in and format messages with account email.

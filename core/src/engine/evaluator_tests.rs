@@ -2687,7 +2687,7 @@ fn test_ungated_inline_assist_features_suite() {
     );
     eval.reset();
 
-    // 7. Tab completion works unconditionally
+    // 6. Tab completion works unconditionally
     state.load_actions(vec![(
         "snippet".to_string(),
         crate::db::crud::TriggerAction::text("expanded snippet"),
@@ -2702,7 +2702,7 @@ fn test_ungated_inline_assist_features_suite() {
     assert_eq!(rewrite.replacement, "snippet");
     eval.reset();
 
-    // 8. Case cycling works unconditionally
+    // 7. Case cycling works unconditionally
     state.register_case_cycle("hello".to_string());
     let case_rewrite = state
         .advance_case_variant(crate::engine::CycleDirection::Next)

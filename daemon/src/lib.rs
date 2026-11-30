@@ -1006,8 +1006,13 @@ impl tonic::transport::server::Connected for NamedPipeConn {
 /// Remove any legacy offline dictionary cache directory (`<data_dir>/dict`).
 fn cleanup_stale_dictionary_dir_in(data_dir: &std::path::Path) {
     let stale_dict_dir = data_dir.join("dict");
-    if stale_dict_dir.exists() {
-        let _ = std::fs::remove_dir_all(&stale_dict_dir);
+    if stale_dict_dir.exists()
+        && let Err(e) = std::fs::remove_dir_all(&stale_dict_dir)
+    {
+        warn!(
+            "Failed to remove stale dictionary directory {:?}: {}",
+            stale_dict_dir, e
+        );
     }
 }
 

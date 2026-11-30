@@ -660,6 +660,7 @@ impl VoiceDictionary {
             }
 
             let core_lower = core1.to_lowercase();
+            let allow_fuzzy = !is_common_word(&core_lower);
             let mut best_match: Option<&str> = None;
             let mut best_score = 0.0;
 
@@ -670,10 +671,12 @@ impl VoiceDictionary {
                     break;
                 }
 
-                let score = normalized_damerau_levenshtein(&core_lower, &term_lower);
-                if score >= 0.85 && score > best_score && !is_common_word(&core_lower) {
-                    best_score = score;
-                    best_match = Some(term);
+                if allow_fuzzy {
+                    let score = normalized_damerau_levenshtein(&core_lower, &term_lower);
+                    if score >= 0.85 && score > best_score {
+                        best_score = score;
+                        best_match = Some(term);
+                    }
                 }
             }
 
