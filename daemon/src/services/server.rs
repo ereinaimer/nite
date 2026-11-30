@@ -156,7 +156,6 @@ impl DaemonService {
         .map_err(|e| Status::internal(format!("Reload worker thread join error: {}", e)))?;
         result?;
 
-        tokio::spawn(crate::dictionary_manager::check_and_update_dictionary());
         Ok(())
     }
 }

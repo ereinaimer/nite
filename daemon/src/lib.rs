@@ -10,7 +10,6 @@ use tokio::sync::{mpsc, watch};
 use tonic::transport::Server;
 use tracing::{debug, error, info, warn};
 
-pub mod dictionary_manager;
 mod engine;
 mod hook;
 mod injector;
@@ -494,7 +493,7 @@ pub fn start() -> nite_core::error::Result<()> {
     let _ = TOKIO_HANDLE.set(rt.handle().clone());
 
     let run_result = rt.block_on(async move {
-        let dict_handle = tokio::spawn(crate::dictionary_manager::check_and_update_dictionary());
+        cleanup_stale_dictionary_dir_in(&nite_core::system::paths::get_data_dir());
 
         let shutdown_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
@@ -855,7 +854,6 @@ pub fn start() -> nite_core::error::Result<()> {
         // Stop background Tokio tasks before the runtime drops: a timer
         // registration (interval tick, timeout) during shutdown panics with
         // "a Tokio context is being shutdown".
-        dict_handle.abort();
         voice_sweep_handle.abort();
         pause_coordinator_handle.abort();
         quota_flush_handle.abort();
@@ -1005,6 +1003,14 @@ impl tonic::transport::server::Connected for NamedPipeConn {
     fn connect_info(&self) -> Self::ConnectInfo {}
 }
 
+/// Remove any legacy offline dictionary cache directory (`<data_dir>/dict`).
+fn cleanup_stale_dictionary_dir_in(data_dir: &std::path::Path) {
+    let stale_dict_dir = data_dir.join("dict");
+    if stale_dict_dir.exists() {
+        let _ = std::fs::remove_dir_all(&stale_dict_dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1013,5 +1019,20 @@ mod tests {
         let enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
 
         crate::services::tray::spawn(paused, enabled);
+    }
+
+    #[test]
+    fn cleanup_stale_dictionary_dir_removes_dict_directory_and_is_idempotent() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let dict_dir = temp.path().join("dict");
+        std::fs::create_dir_all(&dict_dir).expect("create dict dir");
+        std::fs::write(dict_dir.join("dictionary_lite.db"), b"stale").expect("seed stale db");
+
+        super::cleanup_stale_dictionary_dir_in(temp.path());
+        assert!(!dict_dir.exists(), "stale dict directory should be removed");
+
+        // Second call when dict/ is absent must be a safe no-op
+        super::cleanup_stale_dictionary_dir_in(temp.path());
+        assert!(temp.path().exists(), "parent data dir must remain intact");
     }
 }
