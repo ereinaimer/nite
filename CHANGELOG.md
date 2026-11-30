@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Voice Trigger Slot Syntax**: Voice slot placeholders now require the output-variable `$` prefix (e.g. `--voice "say hi to [$person]"`); bare `[person]` slots are rejected.
 
 ### Removed
+- **Inline Dictionary**: Removed built-in offline and online dictionary lookups; use inline AI (`nite,`) for definitions, synonyms, and antonyms.
 - **Early-Alpha Migration Code**: Dropped legacy name cleanups, automatic database column migrations, and pre-alias export fallbacks.
 - **Legacy Directive Syntax**: Eliminated legacy parenthesized directive syntax and bare variable tags in favor of unified space-separated commands and assigned dynamic variables.
 - **Voice BYOK Configuration**: Removed manual API key settings and local environment lookups for voice dictation.
