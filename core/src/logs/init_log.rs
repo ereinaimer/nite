@@ -477,14 +477,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tui_mode_disables_console_and_keeps_file_logging() {
+    fn suppress_console_disables_console_and_keeps_file_logging() {
         let plan = logging_plan(false, false, true);
         assert!(!plan.console_enabled);
         assert!(plan.file_enabled);
     }
 
     #[test]
-    fn tui_mode_with_no_log_file_disables_both_outputs() {
+    fn suppress_console_with_no_log_file_disables_both_outputs() {
         let plan = logging_plan(false, true, true);
         assert!(!plan.console_enabled);
         assert!(!plan.file_enabled);
@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn non_tui_mode_preserves_console_and_file_logging() {
+    fn console_enabled_preserves_console_and_file_logging() {
         let plan = logging_plan(false, false, false);
         assert!(plan.console_enabled);
         assert!(plan.file_enabled);
@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn verbose_tui_mode_still_disables_console() {
+    fn verbose_suppress_console_still_disables_console() {
         let plan = logging_plan(false, false, true);
         assert!(!plan.console_enabled);
     }

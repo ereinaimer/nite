@@ -1,6 +1,6 @@
 //! Shared audio input device discovery.
 //!
-//! The tray microphone menu and the TUI settings picker both enumerate the
+//! The tray microphone menu and UI settings picker both enumerate the
 //! live system list, so the cpal plumbing lives here instead of in either
 //! front end.
 

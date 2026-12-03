@@ -261,27 +261,6 @@ pub enum SpinnerStyle {
     Classic,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum TuiCursorStyle {
-    Block,
-    #[default]
-    Bar,
-    Underscore,
-}
-
-impl TuiCursorStyle {
-    pub const ALL: [Self; 3] = [Self::Block, Self::Bar, Self::Underscore];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Block => "block",
-            Self::Bar => "bar",
-            Self::Underscore => "underscore",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingKey {
     PauseHotkey,
@@ -304,11 +283,10 @@ pub enum SettingKey {
     VoicePreferredLanguages,
     VoiceInputDevice,
     PauseMediaWhileDictating,
-    TuiCursorStyle,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::PauseHotkey,
         Self::StartOnBoot,
         Self::AutoUpdate,
@@ -329,14 +307,7 @@ impl SettingKey {
         Self::VoicePreferredLanguages,
         Self::VoiceInputDevice,
         Self::PauseMediaWhileDictating,
-        Self::TuiCursorStyle,
     ];
-
-    /// Whether the key may be read or changed through the CLI. TUI-only
-    /// settings are configured exclusively in TUI settings.
-    pub const fn cli_visible(self) -> bool {
-        !matches!(self, Self::TuiCursorStyle)
-    }
 
     pub const fn storage_key(self) -> &'static str {
         match self {
@@ -360,7 +331,6 @@ impl SettingKey {
             Self::VoicePreferredLanguages => "voice_preferred_languages",
             Self::VoiceInputDevice => "voice_input_device",
             Self::PauseMediaWhileDictating => "pause_media_while_dictating",
-            Self::TuiCursorStyle => "tui_cursor_style",
         }
     }
 }
@@ -387,7 +357,6 @@ pub struct Settings {
     pub voice_preferred_languages: String,
     pub voice_input_device: Option<String>,
     pub pause_media_while_dictating: bool,
-    pub tui_cursor_style: TuiCursorStyle,
 }
 
 impl std::fmt::Debug for Settings {
@@ -416,13 +385,12 @@ impl std::fmt::Debug for Settings {
                 "pause_media_while_dictating",
                 &self.pause_media_while_dictating,
             )
-            .field("tui_cursor_style", &self.tui_cursor_style)
             .finish()
     }
 }
 
 impl Settings {
-    pub const ALL_KEYS: [&'static str; 21] = [
+    pub const ALL_KEYS: [&'static str; 20] = [
         "pause_hotkey",
         "start_on_boot",
         "auto_update",
@@ -443,7 +411,6 @@ impl Settings {
         "voice_preferred_languages",
         "voice_input_device",
         "pause_media_while_dictating",
-        "tui_cursor_style",
     ];
 
     pub fn resolve_key(key: &str) -> &str {
@@ -480,7 +447,6 @@ impl Settings {
             "voice_input_device" | "voice_device" | "voice_mic" | "input_device" | "mic"
             | "microphone" => "voice_input_device",
             "pause_media_while_dictating" | "pause_media" => "pause_media_while_dictating",
-            "tui_cursor_style" | "cursor_style" | "cursor" => "tui_cursor_style",
             other => other,
         }
     }
@@ -569,7 +535,6 @@ impl Default for Settings {
             voice_preferred_languages: "auto".to_string(),
             voice_input_device: None,
             pause_media_while_dictating: true,
-            tui_cursor_style: TuiCursorStyle::default(),
         }
     }
 }
@@ -669,24 +634,6 @@ mod tests {
             "pause_media_while_dictating"
         );
         assert!(get_cached_pause_media_while_dictating());
-    }
-
-    #[test]
-    fn tui_cursor_style_defaults_to_bar_and_key_registered() {
-        assert_eq!(Settings::default().tui_cursor_style, TuiCursorStyle::Bar);
-        assert_eq!(TuiCursorStyle::default(), TuiCursorStyle::Bar);
-        assert_eq!(TuiCursorStyle::Bar.as_str(), "bar");
-        assert!(Settings::ALL_KEYS.contains(&"tui_cursor_style"));
-        assert_eq!(Settings::resolve_key("cursor_style"), "tui_cursor_style");
-        assert_eq!(Settings::resolve_key("cursor"), "tui_cursor_style");
-        assert!(!SettingKey::TuiCursorStyle.cli_visible());
-        assert_eq!(
-            SettingKey::ALL
-                .iter()
-                .filter(|key| !key.cli_visible())
-                .count(),
-            1
-        );
     }
 
     #[test]

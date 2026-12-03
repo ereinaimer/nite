@@ -1,4 +1,4 @@
-//! OAuth helpers shared by the CLI login command and the TUI sign-in gate.
+//! OAuth helpers for the CLI login command and client flows.
 
 /// Extracts the authorization code from an OAuth callback request line.
 pub fn extract_code_from_request_line(line: &str) -> Option<String> {
