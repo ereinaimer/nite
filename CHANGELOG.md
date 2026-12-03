@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Modern Settings Overlay**: Quick-access settings modal (`Ctrl+,`) with inline field editing, graphical animated toggles, volume sliders, and connected microphone pickers.
 
 ### Changed
+- **Pure-CLI Import and Export**: `nite import` and `nite export` now operate directly in the terminal via CLI flags and standard prompts with no TUI overlay.
 - **Instant Text Expansions**: Single-line plain text snippets up to 500 characters on Windows expand directly without touching the clipboard, and clipboard paste avoids extra idle waits and redundant writes.
 - **Performance**: The daemon now uses noticeably less idle CPU and memory while typing, recording voice, and syncing.
 - **Voice Gateway Architecture**: Routed voice dictation through an authenticated cloud gateway, eliminating manual API key configuration.
@@ -65,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Voice Trigger Slot Syntax**: Voice slot placeholders now require the output-variable `$` prefix (e.g. `--voice "say hi to [$person]"`); bare `[person]` slots are rejected.
 
 ### Removed
+- **Terminal UI and Trigger CLI Commands**: Removed the built-in TUI interface, TUI cursor settings, and trigger/config/AI/workspace CLI subcommands (`add`, `script`, `list`, `enable`, `disable`, `delete`, `config`, `ai`, `workspace`) in preparation for the dedicated graphical UI.
 - **Inline Dictionary**: Removed built-in offline and online dictionary lookups; use inline AI (`nite,`) for definitions, synonyms, and antonyms.
 - **Early-Alpha Migration Code**: Dropped legacy name cleanups, automatic database column migrations, and pre-alias export fallbacks.
 - **Legacy Directive Syntax**: Eliminated legacy parenthesized directive syntax and bare variable tags in favor of unified space-separated commands and assigned dynamic variables.
