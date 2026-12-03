@@ -1,3 +1,4 @@
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use nite_core::db::init;
@@ -10,99 +11,164 @@ use zeroize::Zeroize;
 
 use crate::args::ImportConflictCli;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RememberedConflictChoice {
+    OverwriteAll,
+    SkipAll,
+}
+
 pub fn execute(
     path: Option<PathBuf>,
     conflict: Option<ImportConflictCli>,
+    password: Option<String>,
     yes: bool,
 ) -> nite_core::error::Result<()> {
-    let (resolved_path, resolved_conflict, overlay_password) = if !yes {
-        let path_str = path.as_ref().map(|p| p.to_string_lossy().into_owned());
-        match nite_tui::run_import_overlay(path_str.as_deref())? {
-            Some(result) => {
-                let conflict_cli = match result.conflict_mode {
-                    nite_tui::LibraryImportConflictMode::Skip => ImportConflictCli::Skip,
-                    nite_tui::LibraryImportConflictMode::Overwrite => ImportConflictCli::Overwrite,
-                };
-                (result.path, Some(conflict_cli), result.password)
-            }
-            None => return Ok(()),
-        }
-    } else {
-        let path = path.ok_or_else(|| {
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let mut stdout = std::io::stdout();
+    execute_with_io(path, conflict, password, yes, &mut reader, &mut stdout)
+}
+
+fn execute_with_io<R: BufRead, W: Write>(
+    path: Option<PathBuf>,
+    conflict: Option<ImportConflictCli>,
+    mut password: Option<String>,
+    yes: bool,
+    reader: &mut R,
+    writer: &mut W,
+) -> nite_core::error::Result<()> {
+    if password.as_deref().is_some_and(|pw| pw.trim().is_empty()) {
+        password.iter_mut().for_each(|p| p.zeroize());
+        password = None;
+    }
+
+    let resolved_path = match path {
+        Some(p) => p,
+        None if yes => {
+            password.iter_mut().for_each(|p| p.zeroize());
             let diag = nite_core::diagnostic::Diagnostic::problem(
                 "Missing file path for non-interactive import",
             )
             .help("Specify the file path to import triggers from:")
             .example("nite import ./backup.nx -y")
             .example("nite import ./backup.nx --conflict overwrite -y");
-            nite_core::error::Error::Config(diag.render())
-        })?;
-        (path, conflict, None)
+            return Err(nite_core::error::Error::Config(diag.render()));
+        }
+        None => match prompt_import_path(reader, writer) {
+            Ok(p) => p,
+            Err(err) => {
+                password.iter_mut().for_each(|p| p.zeroize());
+                return Err(err);
+            }
+        },
     };
 
     let bytes = std::fs::read(&resolved_path)?;
-    let mut password = overlay_password;
     let payload = match decode_exchange_blob(&bytes, password.as_deref()) {
         Ok(payload) => payload,
-        Err(err) if !yes && err.to_string().contains("password required") => {
-            if let Some(ref mut pw) = password {
-                pw.zeroize();
-            }
-            return Err(err);
+        Err(err) if !yes && password.is_none() && err.to_string().contains("password required") => {
+            let mut prompted = prompt_import_password(reader, writer)?;
+            let decoded = decode_exchange_blob(&bytes, Some(prompted.as_str()));
+            prompted.zeroize();
+            decoded?
         }
-        Err(err) if yes && err.to_string().contains("password required") => {
-            if let Some(ref mut pw) = password {
-                pw.zeroize();
-            }
+        Err(err) if yes && password.is_none() && err.to_string().contains("password required") => {
             let diag = nite_core::diagnostic::Diagnostic::problem(
                 "Cannot import password-protected file in non-interactive mode",
             )
-            .help("Run import without -y to enter the decryption password interactively:")
+            .help("Run import without -y or pass --password to provide the decryption password:")
             .example("nite import ./backup.nx");
             return Err(nite_core::error::Error::Config(diag.render()));
         }
         Err(err) => {
-            if let Some(ref mut pw) = password {
-                pw.zeroize();
-            }
+            password.iter_mut().for_each(|p| p.zeroize());
             return Err(err);
         }
     };
-    if let Some(ref mut pw) = password {
-        pw.zeroize();
-    }
+    password.iter_mut().for_each(|p| p.zeroize());
     drop(password);
+
     let mut conn = init::setup()?;
-    let imported = import_payload_transactionally(&mut conn, &payload, resolved_conflict)?;
+    let imported =
+        import_payload_transactionally(&mut conn, &payload, conflict, yes, reader, writer)?;
 
     if imported > 0 {
         nite_core::rpc::notify_daemon_reload();
     }
 
     if imported == 0 {
-        println!("No triggers were imported.");
+        writeln!(writer, "No triggers were imported.")?;
     } else {
         let trigger_word = if imported == 1 { "trigger" } else { "triggers" };
-
-        println!(
+        writeln!(
+            writer,
             "Imported {} {} from {}",
             imported,
             trigger_word,
             resolved_path.display()
-        );
+        )?;
     }
 
     Ok(())
 }
 
-fn import_payload_transactionally(
+fn prompt_import_path<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> nite_core::error::Result<PathBuf> {
+    write!(writer, "Import file path: ")?;
+    writer.flush()?;
+
+    let mut line = String::new();
+    let bytes = reader.read_line(&mut line)?;
+    let trimmed = line.trim();
+    if bytes == 0 || trimmed.is_empty() {
+        return Err(nite_core::error::Error::Config(
+            "Import file path is required.".to_string(),
+        ));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+fn prompt_import_password<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> nite_core::error::Result<String> {
+    write!(writer, "Decryption password: ")?;
+    writer.flush()?;
+
+    let mut line = String::new();
+    let bytes = reader.read_line(&mut line)?;
+    if bytes == 0 || line.trim().is_empty() {
+        line.zeroize();
+        return Err(nite_core::error::Error::Config(
+            "Decryption password is required.".to_string(),
+        ));
+    }
+    let pw = line.trim().to_string();
+    line.zeroize();
+    Ok(pw)
+}
+
+fn import_payload_transactionally<R: BufRead, W: Write>(
     conn: &mut rusqlite::Connection,
     payload: &ExchangePayload,
     conflict: Option<ImportConflictCli>,
+    yes: bool,
+    reader: &mut R,
+    writer: &mut W,
 ) -> nite_core::error::Result<usize> {
-    let mut remembered_choice: Option<nite_tui::RememberedConflictChoice> = None;
+    let mut remembered_choice: Option<RememberedConflictChoice> = None;
     import_payload_transactionally_core(conn, payload, |incoming, existing| {
-        resolve_conflict_action(incoming, existing, conflict, &mut remembered_choice)
+        resolve_conflict_action(
+            incoming,
+            existing,
+            conflict,
+            yes,
+            &mut remembered_choice,
+            reader,
+            writer,
+        )
     })
 }
 
@@ -113,27 +179,91 @@ fn decode_exchange_blob(
     decode_exchange_blob_core(bytes, password)
 }
 
-fn resolve_conflict_action(
+fn resolve_conflict_action<R: BufRead, W: Write>(
     incoming: &TriggerExport,
     existing: &ExistingTriggerConflict,
     conflict: Option<ImportConflictCli>,
-    remembered_choice: &mut Option<nite_tui::RememberedConflictChoice>,
+    yes: bool,
+    remembered_choice: &mut Option<RememberedConflictChoice>,
+    reader: &mut R,
+    writer: &mut W,
 ) -> nite_core::error::Result<ImportConflictAction> {
     match conflict {
         Some(ImportConflictCli::Skip) => Ok(ImportConflictAction::Skip),
         Some(ImportConflictCli::Overwrite) => Ok(ImportConflictAction::Overwrite),
+        Some(ImportConflictCli::Prompt) | None if yes => {
+            let diag = nite_core::diagnostic::Diagnostic::problem(format!(
+                "Trigger conflict on '{}' in non-interactive mode",
+                existing.display
+            ))
+            .help("Pass --conflict skip or --conflict overwrite when running with -y:")
+            .example("nite import ./backup.nx --conflict skip -y");
+            Err(nite_core::error::Error::Config(diag.render()))
+        }
         Some(ImportConflictCli::Prompt) | None => {
-            prompt_conflict_action(incoming, existing, remembered_choice)
+            prompt_conflict_action(incoming, existing, remembered_choice, reader, writer)
         }
     }
 }
 
-fn prompt_conflict_action(
+fn prompt_conflict_action<R: BufRead, W: Write>(
     incoming: &TriggerExport,
     existing: &ExistingTriggerConflict,
-    remembered_choice: &mut Option<nite_tui::RememberedConflictChoice>,
+    remembered_choice: &mut Option<RememberedConflictChoice>,
+    reader: &mut R,
+    writer: &mut W,
 ) -> nite_core::error::Result<ImportConflictAction> {
-    nite_tui::run_conflict_prompt(incoming, existing, remembered_choice)
+    if let Some(choice) = remembered_choice {
+        return Ok(match choice {
+            RememberedConflictChoice::OverwriteAll => ImportConflictAction::Overwrite,
+            RememberedConflictChoice::SkipAll => ImportConflictAction::Skip,
+        });
+    }
+
+    writeln!(
+        writer,
+        "Conflict on '{}' (existing: '{}', incoming: '{}')",
+        existing.display, existing.output, incoming.output
+    )?;
+
+    loop {
+        write!(
+            writer,
+            "Action: [o]verwrite / [s]kip / [oa] overwrite all / [sa] skip all: "
+        )?;
+        writer.flush()?;
+
+        let mut line = String::new();
+        let bytes = reader.read_line(&mut line)?;
+        if bytes == 0 {
+            return Ok(ImportConflictAction::Skip);
+        }
+
+        let raw = line.trim();
+        match raw {
+            "O" => {
+                *remembered_choice = Some(RememberedConflictChoice::OverwriteAll);
+                return Ok(ImportConflictAction::Overwrite);
+            }
+            "S" => {
+                *remembered_choice = Some(RememberedConflictChoice::SkipAll);
+                return Ok(ImportConflictAction::Skip);
+            }
+            _ => match raw.to_ascii_lowercase().as_str() {
+                "o" | "overwrite" => return Ok(ImportConflictAction::Overwrite),
+                "s" | "skip" => return Ok(ImportConflictAction::Skip),
+                "oa" | "overwrite-all" | "overwrite all" => {
+                    *remembered_choice = Some(RememberedConflictChoice::OverwriteAll);
+                    return Ok(ImportConflictAction::Overwrite);
+                }
+                "sa" | "skip-all" | "skip all" => {
+                    *remembered_choice = Some(RememberedConflictChoice::SkipAll);
+                    return Ok(ImportConflictAction::Skip);
+                }
+                _ => writeln!(writer, "Invalid choice '{raw}'. Enter o, s, oa, or sa.")?,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -217,11 +347,16 @@ mod tests {
 
     #[test]
     fn resolve_conflict_action_honors_skip_policy_without_prompting() {
+        let mut reader = std::io::Cursor::new(Vec::<u8>::new());
+        let mut out = Vec::new();
         let action = resolve_conflict_action(
             &sample_trigger(),
             &sample_existing(),
             Some(ImportConflictCli::Skip),
+            true,
             &mut None,
+            &mut reader,
+            &mut out,
         )
         .unwrap();
 
@@ -239,7 +374,7 @@ mod tests {
             nite_core::exchange::encode_exchange_blob(&sample_payload(), Some("hunter22")).unwrap();
         std::fs::write(&target, &blob).unwrap();
 
-        let result = execute(Some(target), None, true);
+        let result = execute(Some(target), None, None, true);
 
         // SAFETY: Test runs under TEST_LOCK to restore process environment safely.
         unsafe { std::env::remove_var("NITE_DATA_DIR") };
@@ -253,7 +388,7 @@ mod tests {
 
     #[test]
     fn test_import_non_interactive_missing_path_diagnostic() {
-        let result = execute(None, None, true);
+        let result = execute(None, None, None, true);
         let err = result.unwrap_err().to_string();
         assert!(
             err.contains("Missing file path for non-interactive import"),
@@ -269,5 +404,188 @@ mod tests {
         );
         assert!(!err.contains('`'), "Must not contain backticks: {err}");
         assert!(!err.contains('\''), "Must not contain single quotes: {err}");
+    }
+
+    #[test]
+    fn test_import_interactive_prompts_path_password_and_conflict_overwrite_all() {
+        let _guard = crate::commands::TEST_LOCK.lock().unwrap();
+        crate::commands::test_keyring::use_shared_test_keyring();
+        let dir = tempfile::tempdir().expect("temp dir");
+        // SAFETY: Test runs under TEST_LOCK and temporary dir is cleaned up.
+        unsafe { std::env::set_var("NITE_DATA_DIR", dir.path()) };
+
+        let conn = init::setup().unwrap();
+        nite_core::db::crud::create_entry(
+            &conn,
+            nite_core::db::crud::NewEntry {
+                description: None,
+                content: "Local output".to_string(),
+                action_type: "text".to_string(),
+                target_os: "all".to_string(),
+                only_apps: None,
+                except_apps: None,
+                tags_json: "[]".to_string(),
+                auto_case: false,
+                interpreter: None,
+                behavior: None,
+                invocations: vec![(
+                    nite_core::db::crud::InvocationType::Word,
+                    "gm".to_string(),
+                    false,
+                )],
+            },
+        )
+        .unwrap();
+        drop(conn);
+
+        let target = dir.path().join("locked.nx");
+        let payload = ExchangePayload::new(vec![sample_trigger()]);
+        let blob = nite_core::exchange::encode_exchange_blob(&payload, Some("hunter22")).unwrap();
+        std::fs::write(&target, &blob).unwrap();
+
+        let input = format!("{}\nhunter22\noa\n", target.display());
+        let mut reader = std::io::Cursor::new(input.into_bytes());
+        let mut out = Vec::new();
+        let result = execute_with_io(None, None, None, false, &mut reader, &mut out);
+
+        let conn_after = init::setup().unwrap();
+        let triggers = nite_core::db::crud::get_library_triggers(&conn_after).unwrap();
+
+        // SAFETY: Test runs under TEST_LOCK to restore process environment safely.
+        unsafe { std::env::remove_var("NITE_DATA_DIR") };
+
+        result.unwrap();
+        assert_eq!(triggers.len(), 1);
+        assert_eq!(triggers[0].output, "Imported output");
+    }
+
+    #[test]
+    fn test_import_non_interactive_conflict_without_policy_errors() {
+        let _guard = crate::commands::TEST_LOCK.lock().unwrap();
+        crate::commands::test_keyring::use_shared_test_keyring();
+        let dir = tempfile::tempdir().expect("temp dir");
+        // SAFETY: Test runs under TEST_LOCK and temporary dir is cleaned up.
+        unsafe { std::env::set_var("NITE_DATA_DIR", dir.path()) };
+
+        let conn = init::setup().unwrap();
+        nite_core::db::crud::create_entry(
+            &conn,
+            nite_core::db::crud::NewEntry {
+                description: None,
+                content: "Local output".to_string(),
+                action_type: "text".to_string(),
+                target_os: "all".to_string(),
+                only_apps: None,
+                except_apps: None,
+                tags_json: "[]".to_string(),
+                auto_case: false,
+                interpreter: None,
+                behavior: None,
+                invocations: vec![(
+                    nite_core::db::crud::InvocationType::Word,
+                    "gm".to_string(),
+                    false,
+                )],
+            },
+        )
+        .unwrap();
+        drop(conn);
+
+        let target = dir.path().join("conflict.nx");
+        let payload = ExchangePayload::new(vec![sample_trigger()]);
+        let blob = nite_core::exchange::encode_exchange_blob(&payload, None).unwrap();
+        std::fs::write(&target, &blob).unwrap();
+
+        let result = execute(Some(target), None, None, true);
+
+        // SAFETY: Test runs under TEST_LOCK to restore process environment safely.
+        unsafe { std::env::remove_var("NITE_DATA_DIR") };
+
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("--conflict"), "Error was: {err}");
+    }
+
+    #[test]
+    fn prompt_conflict_action_handles_skip_all_and_retries_invalid_input() {
+        let mut remembered = None;
+        let mut reader = std::io::Cursor::new(b"invalid\nsa\n".to_vec());
+        let mut out = Vec::new();
+        let first = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered,
+            &mut reader,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(first, ImportConflictAction::Skip);
+        assert_eq!(remembered, Some(RememberedConflictChoice::SkipAll));
+
+        let mut empty_reader = std::io::Cursor::new(Vec::<u8>::new());
+        let second = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered,
+            &mut empty_reader,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(second, ImportConflictAction::Skip);
+    }
+
+    #[test]
+    fn test_import_empty_password_normalizes_to_none_and_prompts_interactively() {
+        let _guard = crate::commands::TEST_LOCK.lock().unwrap();
+        crate::commands::test_keyring::use_shared_test_keyring();
+        let dir = tempfile::tempdir().expect("temp dir");
+        // SAFETY: Test runs under TEST_LOCK and temporary dir is cleaned up.
+        unsafe { std::env::set_var("NITE_DATA_DIR", dir.path()) };
+
+        let target = dir.path().join("locked_empty_pw.nx");
+        let payload = ExchangePayload::new(vec![sample_trigger()]);
+        let blob = nite_core::exchange::encode_exchange_blob(&payload, Some("hunter22")).unwrap();
+        std::fs::write(&target, &blob).unwrap();
+
+        let mut reader = std::io::Cursor::new(b"hunter22\n".to_vec());
+        let mut out = Vec::new();
+        let result = execute_with_io(
+            Some(target),
+            None,
+            Some("   ".to_string()),
+            false,
+            &mut reader,
+            &mut out,
+        );
+
+        let conn_after = init::setup().unwrap();
+        let triggers = nite_core::db::crud::get_library_triggers(&conn_after).unwrap();
+
+        // SAFETY: Test runs under TEST_LOCK to restore process environment safely.
+        unsafe { std::env::remove_var("NITE_DATA_DIR") };
+
+        result.unwrap();
+        assert_eq!(triggers.len(), 1);
+        assert_eq!(triggers[0].output, "Imported output");
+    }
+
+    #[test]
+    fn test_import_empty_password_non_interactive_returns_diagnostic() {
+        let _guard = crate::commands::TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().expect("temp dir");
+        // SAFETY: Test runs under TEST_LOCK and temporary dir is cleaned up.
+        unsafe { std::env::set_var("NITE_DATA_DIR", dir.path()) };
+        let target = dir.path().join("locked.nx");
+        let blob =
+            nite_core::exchange::encode_exchange_blob(&sample_payload(), Some("hunter22")).unwrap();
+        std::fs::write(&target, &blob).unwrap();
+
+        let result = execute(Some(target), None, Some(String::new()), true);
+
+        // SAFETY: Test runs under TEST_LOCK to restore process environment safely.
+        unsafe { std::env::remove_var("NITE_DATA_DIR") };
+
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("non-interactive mode"), "Error was: {err}");
+        assert!(err.contains("nite import ./backup.nx"), "Error was: {err}");
     }
 }

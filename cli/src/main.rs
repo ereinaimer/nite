@@ -160,17 +160,22 @@ fn run(cli: Cli, launch_target: LaunchTarget) -> nite_core::error::Result<()> {
             commands::list::execute(sort, asc, desc, json, tags, voice, workspace)?;
         }
 
-        Some(Commands::Export { path, yes }) => {
+        Some(Commands::Export {
+            path,
+            password,
+            yes,
+        }) => {
             commands::auth::ensure_authenticated()?;
-            commands::export::execute(path, yes)?;
+            commands::export::execute(path, password, yes)?;
         }
         Some(Commands::Import {
             path,
             conflict,
+            password,
             yes,
         }) => {
             commands::auth::ensure_authenticated()?;
-            commands::import::execute(path, conflict, yes)?;
+            commands::import::execute(path, conflict, password, yes)?;
         }
         Some(Commands::Config { action }) => {
             commands::auth::ensure_authenticated()?;

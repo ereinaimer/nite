@@ -153,6 +153,9 @@ pub(crate) enum Commands {
     Export {
         /// Destination file path
         path: Option<std::path::PathBuf>,
+        /// Optional encryption password
+        #[arg(short = 'p', long)]
+        password: Option<String>,
         /// Skip interactive prompts
         #[arg(short = 'y', long)]
         yes: bool,
@@ -164,6 +167,9 @@ pub(crate) enum Commands {
         /// Collision resolution
         #[arg(short = 'c', long, value_enum)]
         conflict: Option<ImportConflictCli>,
+        /// Optional decryption password
+        #[arg(short = 'p', long)]
+        password: Option<String>,
         /// Skip interactive prompts
         #[arg(short = 'y', long)]
         yes: bool,
