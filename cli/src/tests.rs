@@ -1,135 +1,48 @@
 use super::*;
-use crate::args::{AddSubcommand, AiProvider};
 use crate::commands::completions::generate_completion;
 use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::shells::{Bash, Elvish, Fish, PowerShell, Zsh};
 
 #[test]
-fn parses_ai_interactive_default() {
-    let cli = Cli::try_parse_from(["nite", "ai"]).expect("ai default should parse");
-
-    match cli.command {
-        Some(Commands::Ai {
-            yes,
-            provider,
-            key,
-            model,
-            endpoint,
-            remove,
-            remove_all,
-        }) => {
-            assert!(!yes);
-            assert_eq!(provider, None);
-            assert_eq!(key, None);
-            assert_eq!(model, None);
-            assert_eq!(endpoint, None);
-            assert_eq!(remove, None);
-            assert!(!remove_all);
-        }
-        other => panic!("unexpected command parse: {other:?}"),
+fn no_args_and_flag_only_invocations_route_to_command_help() {
+    for args in [
+        vec!["nite"],
+        vec!["nite", "--verbose"],
+        vec!["nite", "--no-log-file"],
+        vec!["nite", "-q"],
+    ] {
+        let cli = Cli::try_parse_from(&args).expect("flag-only invocation should parse");
+        assert!(cli.command.is_none());
+        assert_eq!(launch_target(&cli), LaunchTarget::Command);
     }
 }
 
 #[test]
-fn parses_ai_headless_configure() {
-    let cli = Cli::try_parse_from([
-        "nite",
-        "ai",
-        "-y",
-        "--provider",
-        "openai",
-        "--key",
-        "sk-secret",
-        "--model",
-        "gpt-4o",
-    ])
-    .expect("ai headless configure should parse");
-
-    match cli.command {
-        Some(Commands::Ai {
-            yes,
-            provider,
-            key,
-            model,
-            ..
-        }) => {
-            assert!(yes);
-            assert_eq!(provider, Some(AiProvider::Openai));
-            assert_eq!(key.as_deref(), Some("sk-secret"));
-            assert_eq!(model.as_deref(), Some("gpt-4o"));
-        }
-        other => panic!("unexpected command parse: {other:?}"),
-    }
-}
-
-#[test]
-fn parses_ai_headless_remove() {
-    let cli = Cli::try_parse_from(["nite", "ai", "-y", "--remove", "gemini"])
-        .expect("ai remove should parse");
-
-    match cli.command {
-        Some(Commands::Ai { yes, remove, .. }) => {
-            assert!(yes);
-            assert_eq!(remove, Some(AiProvider::Gemini));
-        }
-        other => panic!("unexpected command parse: {other:?}"),
-    }
-}
-
-#[test]
-fn parses_add_hotkey_flag_as_boolean_mode() {
-    let cli = Cli::try_parse_from(["nite", "add", "--hotkey", "Ctrl+Shift+G", "git status"])
-        .expect("add --hotkey should parse");
-
-    match cli.command {
-        Some(Commands::Add(args)) => {
-            assert_eq!(args.hotkey, vec!["Ctrl+Shift+G"]);
-            assert_eq!(args.positional, vec!["git status"]);
-        }
-        other => panic!("unexpected command parse: {other:?}"),
-    }
-}
-
-#[test]
-fn parses_add_script_hotkey_flag() {
-    let cli = Cli::try_parse_from([
-        "nite",
+fn removed_subcommands_are_rejected_by_cli_parser() {
+    for sub in [
         "add",
-        "script",
-        "--hotkey",
-        "ctrl+shift+w",
-        "-l",
-        "powershell",
-        "winget install [0]",
-    ])
-    .expect("add script --hotkey should parse");
-
-    match cli.command {
-        Some(Commands::Add(args)) => {
-            if let Some(AddSubcommand::Script {
-                positional, hotkey, ..
-            }) = &args.sub
-            {
-                assert_eq!(hotkey, &vec!["ctrl+shift+w".to_string()]);
-                assert_eq!(positional, &vec!["winget install [0]".to_string()]);
-            } else {
-                panic!("expected script subcommand");
-            }
-        }
-        other => panic!("unexpected command parse: {other:?}"),
+        "list",
+        "ls",
+        "enable",
+        "disable",
+        "delete",
+        "rm",
+        "config",
+        "ai",
+        "workspace",
+        "ws",
+    ] {
+        assert!(
+            Cli::try_parse_from(["nite", sub]).is_err(),
+            "expected removed subcommand '{sub}' to fail parsing"
+        );
     }
-}
-
-#[test]
-fn no_args_route_to_tui() {
-    let cli = Cli::try_parse_from(["nite"]).expect("no-args invocation should parse");
-    assert_eq!(launch_target(&cli), LaunchTarget::Tui);
 }
 
 #[test]
 fn subcommands_continue_to_route_to_cli_handlers() {
-    let cli = Cli::try_parse_from(["nite", "ls"]).expect("list alias should parse");
+    let cli = Cli::try_parse_from(["nite", "status"]).expect("status should parse");
     assert_eq!(launch_target(&cli), LaunchTarget::Command);
 }
 
@@ -159,68 +72,6 @@ fn version_flag_prints_expected_format() {
 }
 
 #[test]
-fn verbose_flag_only_invocation_routes_to_tui() {
-    let cli =
-        Cli::try_parse_from(["nite", "--verbose"]).expect("flag-only invocation should parse");
-    assert_eq!(launch_target(&cli), LaunchTarget::Tui);
-}
-
-#[test]
-fn no_log_file_flag_only_invocation_routes_to_tui() {
-    let cli =
-        Cli::try_parse_from(["nite", "--no-log-file"]).expect("flag-only invocation should parse");
-    assert_eq!(launch_target(&cli), LaunchTarget::Tui);
-}
-
-#[test]
-fn quiet_flag_only_invocation_routes_to_tui() {
-    let cli = Cli::try_parse_from(["nite", "-q"]).expect("flag-only invocation should parse");
-    assert_eq!(launch_target(&cli), LaunchTarget::Tui);
-}
-
-#[test]
-fn global_json_flag_on_list() {
-    let cli = Cli::try_parse_from(["nite", "ls", "--json"]).expect("ls --json should parse");
-    assert!(cli.json);
-    assert!(matches!(cli.command, Some(Commands::List { .. })));
-}
-
-#[test]
-fn global_json_flag_on_config_list() {
-    let cli = Cli::try_parse_from(["nite", "config", "list", "--json"])
-        .expect("config list --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
-fn global_json_flag_on_ai_status() {
-    let cli =
-        Cli::try_parse_from(["nite", "ai", "-y", "--json"]).expect("ai -y --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
-fn global_json_flag_on_ai_configure() {
-    let cli = Cli::try_parse_from(["nite", "ai", "-y", "--provider", "gemini", "--json"])
-        .expect("ai -y --provider gemini --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
-fn global_json_flag_on_add() {
-    let cli = Cli::try_parse_from(["nite", "add", "gs", "git status", "--json"])
-        .expect("add --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
-fn global_json_flag_on_delete() {
-    let cli = Cli::try_parse_from(["nite", "delete", "gs", "--json"])
-        .expect("delete --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
 fn global_json_flag_on_up() {
     let cli = Cli::try_parse_from(["nite", "up", "--json"]).expect("up --json should parse");
     assert!(cli.json);
@@ -240,36 +91,15 @@ fn global_json_flag_on_status() {
 }
 
 #[test]
-fn global_json_flag_on_config_set() {
-    let cli = Cli::try_parse_from(["nite", "config", "set", "audio_volume", "100", "--json"])
-        .expect("config set --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
-fn global_json_flag_on_config_reset() {
-    let cli = Cli::try_parse_from(["nite", "config", "reset", "audio_volume", "--json"])
-        .expect("config reset --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
-fn global_json_flag_on_ai_remove() {
-    let cli = Cli::try_parse_from(["nite", "ai", "-y", "--remove", "openai", "--json"])
-        .expect("ai remove --json should parse");
-    assert!(cli.json);
-}
-
-#[test]
 fn global_json_flag_position_independent() {
-    // --json before subcommand
-    let cli = Cli::try_parse_from(["nite", "--json", "ls"]).expect("--json before ls should parse");
+    let cli = Cli::try_parse_from(["nite", "--json", "status"])
+        .expect("--json before status should parse");
     assert!(cli.json);
 }
 
 #[test]
 fn global_json_false_by_default() {
-    let cli = Cli::try_parse_from(["nite", "ls"]).expect("ls without --json should parse");
+    let cli = Cli::try_parse_from(["nite", "status"]).expect("status without --json should parse");
     assert!(!cli.json);
 }
 
@@ -368,26 +198,6 @@ fn elvish_completions_generate_for_nite() {
 fn action_command_json_status_format() {
     use serde_json::json;
 
-    // add command status objects
-    let created = json!({"status": "created", "trigger": "gs"});
-    assert_eq!(created["status"], "created");
-    assert_eq!(created["trigger"], "gs");
-
-    let exists = json!({"status": "exists", "trigger": "gs"});
-    assert_eq!(exists["status"], "exists");
-
-    let updated = json!({"status": "updated", "trigger": "gs"});
-    assert_eq!(updated["status"], "updated");
-
-    // delete command status objects
-    let deleted = json!({"status": "deleted", "count": 3});
-    assert_eq!(deleted["status"], "deleted");
-    assert_eq!(deleted["count"], 3);
-
-    let not_found = json!({"status": "not_found", "tag": "dev"});
-    assert_eq!(not_found["status"], "not_found");
-    assert_eq!(not_found["tag"], "dev");
-
     // service command status objects
     let started = json!({"status": "started"});
     assert_eq!(started["status"], "started");
@@ -397,46 +207,6 @@ fn action_command_json_status_format() {
 
     let restarted = json!({"status": "restarted"});
     assert_eq!(restarted["status"], "restarted");
-}
-
-#[test]
-fn action_command_json_script_format() {
-    use serde_json::json;
-
-    let created = json!({"status": "created", "trigger": "deploy", "action_type": "script"});
-    assert_eq!(created["action_type"], "script");
-    assert_eq!(created["trigger"], "deploy");
-
-    let updated = json!({"status": "updated", "trigger": "deploy", "action_type": "script"});
-    assert_eq!(updated["status"], "updated");
-}
-
-#[test]
-fn action_command_json_config_format() {
-    use serde_json::json;
-
-    let updated = json!({"status": "updated", "key": "audio_volume"});
-    assert_eq!(updated["status"], "updated");
-    assert_eq!(updated["key"], "audio_volume");
-
-    let reset = json!({"status": "reset", "key": "audio_volume"});
-    assert_eq!(reset["status"], "reset");
-
-    let reset_all = json!({"status": "reset_all"});
-    assert_eq!(reset_all["status"], "reset_all");
-}
-
-#[test]
-fn cli_add_regex_flag_parses() {
-    let cli = Cli::try_parse_from(["nite", "add", "--regex", "issue-(\\d+)", "link/[0]"])
-        .expect("add --regex should parse");
-    match cli.command {
-        Some(Commands::Add(args)) => {
-            assert_eq!(args.regex, vec!["issue-(\\d+)"]);
-            assert_eq!(args.positional, vec!["link/[0]"]);
-        }
-        other => panic!("unexpected parse output: {other:?}"),
-    }
 }
 
 #[test]
@@ -463,6 +233,38 @@ fn parses_import_conflict_flags() {
 }
 
 #[test]
+fn parses_import_and_export_password_flags() {
+    let import_cli = Cli::try_parse_from(["nite", "import", "backup.nx", "-p", "secret123", "-y"])
+        .expect("import --password should parse");
+    assert!(matches!(
+        import_cli.command,
+        Some(Commands::Import {
+            password: Some(ref p),
+            yes: true,
+            ..
+        }) if p == "secret123"
+    ));
+
+    let export_cli = Cli::try_parse_from([
+        "nite",
+        "export",
+        "backup.nx",
+        "--password",
+        "secret123",
+        "-y",
+    ])
+    .expect("export --password should parse");
+    assert!(matches!(
+        export_cli.command,
+        Some(Commands::Export {
+            password: Some(ref p),
+            yes: true,
+            ..
+        }) if p == "secret123"
+    ));
+}
+
+#[test]
 fn parses_auto_update_flag_and_routes_to_launch_target() {
     let cli =
         Cli::try_parse_from(["nite", "--auto-update"]).expect("nite --auto-update should parse");
@@ -479,44 +281,6 @@ fn update_subcommand_routes_to_command_launch_target() {
 }
 
 #[test]
-fn delete_without_args_parses_successfully() {
-    let cli = Cli::try_parse_from(["nite", "delete"]).expect("delete without args should parse");
-    match cli.command {
-        Some(Commands::Delete { triggers, tag, .. }) => {
-            assert!(triggers.is_empty());
-            assert!(tag.is_none());
-        }
-        other => panic!("unexpected command parse: {other:?}"),
-    }
-}
-
-#[test]
-fn config_set_without_args_parses_successfully() {
-    let cli = Cli::try_parse_from(["nite", "config", "set"])
-        .expect("config set without args should parse");
-    match cli.command {
-        Some(Commands::Config {
-            action: Some(ConfigAction::Set { key, value }),
-        }) => {
-            assert!(key.is_none());
-            assert!(value.is_none());
-        }
-        other => panic!("unexpected command parse: {other:?}"),
-    }
-}
-
-#[test]
-fn config_without_args_parses_successfully() {
-    let cli = Cli::try_parse_from(["nite", "config"]).expect("config without args should parse");
-    match cli.command {
-        Some(Commands::Config { action }) => {
-            assert!(action.is_none());
-        }
-        other => panic!("unexpected command parse: {other:?}"),
-    }
-}
-
-#[test]
 fn completions_without_args_parses_successfully() {
     let cli = Cli::try_parse_from(["nite", "completions"])
         .expect("completions without args should parse");
@@ -524,50 +288,6 @@ fn completions_without_args_parses_successfully() {
         Some(Commands::Completions { action }) => {
             assert!(action.is_none());
         }
-        other => panic!("unexpected command parse: {other:?}"),
-    }
-}
-
-#[test]
-fn add_parses_multi_positional_and_repeatable_flags() {
-    // NOTE (variance vs brief): the brief calls AddArgs::try_parse_from with
-    // ["nite", "add", ...], but clap consumes only the first element as the
-    // binary name, leaving "add" inside positional. Parsing through Cli keeps
-    // the vector verbatim and matches real routing (Cli strips the subcommand
-    // word before delegating to AddArgs).
-    let cli = Cli::try_parse_from([
-        "nite", "add", "hi", "hello", "Hello!", "--hotkey", "ctrl+h", "--hotkey", "ctrl+j",
-        "--voice", "say hi",
-    ])
-    .unwrap();
-    let Some(Commands::Add(args)) = cli.command else {
-        panic!("expected add command");
-    };
-    assert_eq!(args.positional, vec!["hi", "hello", "Hello!"]);
-    assert_eq!(args.hotkey, vec!["ctrl+h", "ctrl+j"]);
-    assert_eq!(args.voice, vec!["say hi"]);
-}
-
-#[test]
-fn add_hotkey_only_with_single_positional() {
-    let cli = Cli::try_parse_from(["nite", "add", "--hotkey", "ctrl+h", "Do it"]).unwrap();
-    let Some(Commands::Add(args)) = cli.command else {
-        panic!("expected add command");
-    };
-    assert_eq!(args.positional, vec!["Do it"]);
-}
-
-#[test]
-fn add_script_without_args_parses_successfully() {
-    let cli = Cli::try_parse_from(["nite", "add", "script"])
-        .expect("add script without args should parse");
-    match cli.command {
-        Some(Commands::Add(args)) => match args.sub {
-            Some(AddSubcommand::Script { positional, .. }) => {
-                assert!(positional.is_empty());
-            }
-            other => panic!("unexpected sub parse: {other:?}"),
-        },
         other => panic!("unexpected command parse: {other:?}"),
     }
 }
@@ -652,66 +372,6 @@ fn test_status_args_parsing() {
 }
 
 #[test]
-fn test_workspace_flag_parsing() {
-    let cli = Cli::try_parse_from(["nite", "add", ":sig", "Best regards", "--workspace", "work"])
-        .expect("add --workspace parses");
-    match cli.command {
-        Some(Commands::Add(args)) => {
-            assert_eq!(args.workspace.as_deref(), Some("work"));
-        }
-        other => panic!("expected Add with workspace, got {other:?}"),
-    }
-
-    let cli = Cli::try_parse_from(["nite", "list", "--workspace", "personal"])
-        .expect("list --workspace parses");
-    match cli.command {
-        Some(Commands::List { workspace, .. }) => {
-            assert_eq!(workspace.as_deref(), Some("personal"));
-        }
-        other => panic!("expected List with workspace, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_unauthenticated_add_rejected_with_login_message() {
-    let _lock = crate::commands::TEST_LOCK.lock().unwrap();
-    crate::commands::test_keyring::use_shared_test_keyring();
-    let _ = nite_core::cloud::clear_tokens();
-
-    let cli =
-        Cli::try_parse_from(["nite", "add", ":test_unauth", "hello world"]).expect("add parses");
-    let result = run(cli, LaunchTarget::Command);
-    match result {
-        Err(nite_core::error::Error::Config(msg)) => {
-            assert!(
-                msg.contains("Please log in to use Nite. Run 'nite login' to continue."),
-                "Expected login prompt, got: {msg}"
-            );
-        }
-        other => panic!("expected Config error with login prompt, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_unauthenticated_delete_rejected_with_login_message() {
-    let _lock = crate::commands::TEST_LOCK.lock().unwrap();
-    crate::commands::test_keyring::use_shared_test_keyring();
-    let _ = nite_core::cloud::clear_tokens();
-
-    let cli = Cli::try_parse_from(["nite", "delete", ":test_unauth", "-y"]).expect("delete parses");
-    let result = run(cli, LaunchTarget::Command);
-    match result {
-        Err(nite_core::error::Error::Config(msg)) => {
-            assert!(
-                msg.contains("Please log in to use Nite. Run 'nite login' to continue."),
-                "Expected login prompt, got: {msg}"
-            );
-        }
-        other => panic!("expected Config error with login prompt, got {other:?}"),
-    }
-}
-
-#[test]
 fn test_unauthenticated_up_and_restart_rejected_with_login_message() {
     let _lock = crate::commands::TEST_LOCK.lock().unwrap();
     crate::commands::test_keyring::use_shared_test_keyring();
@@ -742,8 +402,6 @@ fn test_unauthenticated_daemon_rejected_with_login_message() {
     crate::commands::test_keyring::use_shared_test_keyring();
     let _ = nite_core::cloud::clear_tokens();
 
-    // The TUI is deliberately absent here: it now opens a sign-in gate
-    // instead of exiting, and cannot be launched inside a test terminal.
     let cli_daemon = Cli::try_parse_from(["nite", "--daemon"]).expect("daemon parses");
     let res_daemon = run(cli_daemon, LaunchTarget::Daemon);
     match res_daemon {
@@ -751,22 +409,6 @@ fn test_unauthenticated_daemon_rejected_with_login_message() {
             assert!(msg.contains("Please log in to use Nite. Run 'nite login' to continue."));
         }
         other => panic!("expected Config error for daemon, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_unauthenticated_list_rejected_with_login_message() {
-    let _lock = crate::commands::TEST_LOCK.lock().unwrap();
-    crate::commands::test_keyring::use_shared_test_keyring();
-    let _ = nite_core::cloud::clear_tokens();
-
-    let cli_list = Cli::try_parse_from(["nite", "list"]).expect("list parses");
-    let res_list = run(cli_list, LaunchTarget::Command);
-    match res_list {
-        Err(nite_core::error::Error::Config(msg)) => {
-            assert!(msg.contains("Please log in to use Nite. Run 'nite login' to continue."));
-        }
-        other => panic!("expected Config error for list, got {other:?}"),
     }
 }
 
@@ -916,122 +558,6 @@ fn test_status_command_authenticated_with_email() {
     assert!(res_json.is_ok());
 
     nite_core::cloud::clear_tokens().expect("clear tokens succeeds");
-
-    // SAFETY: access to NITE_DATA_DIR is serialized by TEST_LOCK
-    unsafe { std::env::remove_var("NITE_DATA_DIR") };
-}
-
-#[test]
-fn test_workspace_command_parsing() {
-    let cli = Cli::try_parse_from(["nite", "workspace"]).expect("workspace default parses");
-    assert!(matches!(
-        cli.command,
-        Some(Commands::Workspace { action: None })
-    ));
-
-    let cli = Cli::try_parse_from(["nite", "workspace", "list"]).expect("workspace list parses");
-    assert!(matches!(
-        cli.command,
-        Some(Commands::Workspace {
-            action: Some(crate::args::WorkspaceAction::List),
-        })
-    ));
-
-    let cli =
-        Cli::try_parse_from(["nite", "workspace", "add", "ClientA"]).expect("workspace add parses");
-    match cli.command {
-        Some(Commands::Workspace {
-            action: Some(crate::args::WorkspaceAction::Add { name }),
-        }) => {
-            assert_eq!(name, "ClientA");
-        }
-        other => panic!("expected Workspace Add, got {other:?}"),
-    }
-
-    let cli = Cli::try_parse_from(["nite", "workspace", "delete", "ClientA"])
-        .expect("workspace delete parses");
-    match cli.command {
-        Some(Commands::Workspace {
-            action: Some(crate::args::WorkspaceAction::Delete { name }),
-        }) => {
-            assert_eq!(name, "ClientA");
-        }
-        other => panic!("expected Workspace Delete, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_workspace_execution_hermetically() {
-    let _lock = crate::commands::TEST_LOCK.lock().unwrap();
-    let temp = tempfile::tempdir().expect("tempdir");
-    // SAFETY: access to NITE_DATA_DIR is serialized by TEST_LOCK
-    unsafe { std::env::set_var("NITE_DATA_DIR", temp.path()) };
-
-    let res_list = crate::commands::workspace::execute_list(false);
-    assert!(res_list.is_ok());
-
-    let res_list_json = crate::commands::workspace::execute_list(true);
-    assert!(res_list_json.is_ok());
-
-    // SAFETY: access to NITE_DATA_DIR is serialized by TEST_LOCK
-    unsafe { std::env::remove_var("NITE_DATA_DIR") };
-}
-
-#[test]
-fn test_enable_disable_command_parsing() {
-    let cli = Cli::try_parse_from(["nite", "enable", ":mytrigger"]).expect("enable parses");
-    assert!(matches!(
-        cli.command,
-        Some(Commands::Enable { trigger }) if trigger == ":mytrigger"
-    ));
-
-    let cli = Cli::try_parse_from(["nite", "disable", ":mytrigger"]).expect("disable parses");
-    assert!(matches!(
-        cli.command,
-        Some(Commands::Disable { trigger }) if trigger == ":mytrigger"
-    ));
-}
-
-#[test]
-fn test_enable_disable_execution_hermetically() {
-    let _lock = crate::commands::TEST_LOCK.lock().unwrap();
-    let temp = tempfile::tempdir().expect("tempdir");
-    // SAFETY: access to NITE_DATA_DIR is serialized by TEST_LOCK
-    unsafe { std::env::set_var("NITE_DATA_DIR", temp.path()) };
-
-    let conn = nite_core::db::init::setup().expect("setup");
-    let entry = nite_core::db::crud::NewEntry {
-        description: None,
-        content: "Hello from toggle test".to_string(),
-        action_type: "text".to_string(),
-        target_os: "all".to_string(),
-        only_apps: None,
-        except_apps: None,
-        tags_json: "[]".to_string(),
-        auto_case: false,
-        interpreter: None,
-        behavior: None,
-        invocations: vec![(
-            nite_core::db::crud::InvocationType::Word,
-            ":toggle_test".to_string(),
-            false,
-        )],
-    };
-    let (id, _) = nite_core::db::crud::create_entry(&conn, entry).expect("create_entry");
-
-    // Disable the trigger
-    crate::commands::toggle::execute_disable(":toggle_test", false).expect("disable succeeds");
-    let row = nite_core::db::crud::get_trigger(&conn, &id)
-        .expect("get_trigger")
-        .expect("found");
-    assert!(!row.is_enabled);
-
-    // Re-enable the trigger
-    crate::commands::toggle::execute_enable(":toggle_test", false).expect("enable succeeds");
-    let row = nite_core::db::crud::get_trigger(&conn, &id)
-        .expect("get_trigger")
-        .expect("found");
-    assert!(row.is_enabled);
 
     // SAFETY: access to NITE_DATA_DIR is serialized by TEST_LOCK
     unsafe { std::env::remove_var("NITE_DATA_DIR") };

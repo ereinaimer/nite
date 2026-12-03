@@ -53,7 +53,7 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "epoll" },
 ]
 
-# Workspace crates (nite, nite_core, nite_daemon, nite_tui, nite-startup) are
+# Workspace crates (nite, nite_core, nite_daemon, nite-startup) are
 # never published and carry only a custom license-file (no SPDX expression),
 # so they are excluded from the license allowlist.
 [licenses.private]

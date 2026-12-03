@@ -4,7 +4,7 @@ pub mod args;
 pub mod commands;
 pub mod platform;
 
-use args::{Cli, Commands, ConfigAction, LaunchTarget, VERSION};
+use args::{Cli, Commands, LaunchTarget, VERSION};
 use clap::Parser;
 use tracing::{error, info};
 
@@ -18,13 +18,11 @@ fn main() -> std::process::ExitCode {
 
     let launch_target = launch_target(&cli);
 
-    // Suppress console tracing for interactive import/export/ai commands
-    // to prevent tracing output from interleaving with prompts and TUI overlays.
+    // Suppress console tracing for interactive import/export commands
+    // to prevent tracing output from interleaving with terminal prompts.
     let is_interactive_command = matches!(
         &cli.command,
-        Some(Commands::Import { yes: false, .. })
-            | Some(Commands::Export { yes: false, .. })
-            | Some(Commands::Ai { yes: false, .. })
+        Some(Commands::Import { yes: false, .. }) | Some(Commands::Export { yes: false, .. })
     );
     let quiet = cli.quiet || (is_interactive_command && cli.verbose == 0);
 
@@ -41,7 +39,7 @@ fn main() -> std::process::ExitCode {
         cli.no_color,
         cli.show_log_prefixes,
         component,
-        launch_target == LaunchTarget::Tui || launch_target == LaunchTarget::Daemon || cli.json,
+        launch_target == LaunchTarget::Daemon || cli.json,
     );
 
     // Install a panic hook that:
@@ -100,9 +98,6 @@ fn run(cli: Cli, launch_target: LaunchTarget) -> nite_core::error::Result<()> {
             let _ = commands::update::run_auto_update();
             return Ok(());
         }
-        LaunchTarget::Tui => {
-            return nite_tui::run();
-        }
         LaunchTarget::Command => {}
     }
 
@@ -131,35 +126,6 @@ fn run(cli: Cli, launch_target: LaunchTarget) -> nite_core::error::Result<()> {
         Some(Commands::Down) => commands::service::execute_down(json)?,
         Some(Commands::Status) => commands::status::execute_status(json)?,
         Some(Commands::Update) => commands::update::execute(json)?,
-        Some(Commands::Add(args)) => {
-            commands::auth::ensure_authenticated()?;
-            commands::add::execute_args(*args, json)?;
-        }
-        Some(Commands::Enable { trigger }) => {
-            commands::auth::ensure_authenticated()?;
-            commands::toggle::execute_enable(&trigger, json)?;
-        }
-        Some(Commands::Disable { trigger }) => {
-            commands::auth::ensure_authenticated()?;
-            commands::toggle::execute_disable(&trigger, json)?;
-        }
-        Some(Commands::Delete { triggers, tag, yes }) => {
-            commands::auth::ensure_authenticated()?;
-            commands::delete::execute(triggers, tag, yes, json)?;
-        }
-
-        Some(Commands::List {
-            sort,
-            asc,
-            desc,
-            tags,
-            voice,
-            workspace,
-        }) => {
-            commands::auth::ensure_authenticated()?;
-            commands::list::execute(sort, asc, desc, json, tags, voice, workspace)?;
-        }
-
         Some(Commands::Export {
             path,
             password,
@@ -177,55 +143,8 @@ fn run(cli: Cli, launch_target: LaunchTarget) -> nite_core::error::Result<()> {
             commands::auth::ensure_authenticated()?;
             commands::import::execute(path, conflict, password, yes)?;
         }
-        Some(Commands::Config { action }) => {
-            commands::auth::ensure_authenticated()?;
-            match action {
-                Some(ConfigAction::Set { key, value }) => {
-                    commands::config::execute_set(key, value, json)?
-                }
-                Some(ConfigAction::List) | None => commands::config::execute_list(json)?,
-                Some(ConfigAction::Reset { key, all }) => {
-                    commands::config::execute_reset_command(key, all, json)?;
-                }
-            }
-        }
-        Some(Commands::Ai {
-            yes,
-            provider,
-            key,
-            model,
-            endpoint,
-            remove,
-            remove_all,
-        }) => {
-            commands::auth::ensure_authenticated()?;
-            commands::ai::execute(commands::ai::AiCommandArgs {
-                yes,
-                provider: provider.map(Into::into),
-                key,
-                model,
-                endpoint,
-                remove: remove.map(Into::into),
-                remove_all,
-                json,
-            })?;
-        }
         Some(Commands::Completions { action }) => {
             commands::completions::handle_completion(action.as_ref())?;
-        }
-        Some(Commands::Workspace { action }) => {
-            commands::auth::ensure_authenticated()?;
-            match action {
-                Some(crate::args::WorkspaceAction::Add { name }) => {
-                    commands::workspace::execute_add(&name, json)?;
-                }
-                Some(crate::args::WorkspaceAction::Delete { name }) => {
-                    commands::workspace::execute_delete(&name, json)?;
-                }
-                Some(crate::args::WorkspaceAction::List) | None => {
-                    commands::workspace::execute_list(json)?;
-                }
-            }
         }
         None => {
             use clap::CommandFactory;
@@ -242,8 +161,6 @@ fn launch_target(cli: &Cli) -> LaunchTarget {
         LaunchTarget::Daemon
     } else if cli.auto_update {
         LaunchTarget::AutoUpdate
-    } else if cli.command.is_none() {
-        LaunchTarget::Tui
     } else {
         LaunchTarget::Command
     }
