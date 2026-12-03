@@ -7,7 +7,7 @@ use nite_core::exchange::{
     decode_exchange_blob as decode_exchange_blob_core,
     import_payload_transactionally as import_payload_transactionally_core,
 };
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::args::ImportConflictCli;
 
@@ -32,20 +32,18 @@ pub fn execute(
 fn execute_with_io<R: BufRead, W: Write>(
     path: Option<PathBuf>,
     conflict: Option<ImportConflictCli>,
-    mut password: Option<String>,
+    password: Option<String>,
     yes: bool,
     reader: &mut R,
     writer: &mut W,
 ) -> nite_core::error::Result<()> {
-    if password.as_deref().is_some_and(|pw| pw.trim().is_empty()) {
-        password.iter_mut().for_each(|p| p.zeroize());
-        password = None;
-    }
+    let password = password
+        .map(Zeroizing::new)
+        .filter(|pw| !pw.trim().is_empty());
 
     let resolved_path = match path {
         Some(p) => p,
         None if yes => {
-            password.iter_mut().for_each(|p| p.zeroize());
             let diag = nite_core::diagnostic::Diagnostic::problem(
                 "Missing file path for non-interactive import",
             )
@@ -54,23 +52,15 @@ fn execute_with_io<R: BufRead, W: Write>(
             .example("nite import ./backup.nx --conflict overwrite -y");
             return Err(nite_core::error::Error::Config(diag.render()));
         }
-        None => match prompt_import_path(reader, writer) {
-            Ok(p) => p,
-            Err(err) => {
-                password.iter_mut().for_each(|p| p.zeroize());
-                return Err(err);
-            }
-        },
+        None => prompt_import_path(reader, writer)?,
     };
 
     let bytes = std::fs::read(&resolved_path)?;
-    let payload = match decode_exchange_blob(&bytes, password.as_deref()) {
+    let payload = match decode_exchange_blob(&bytes, password.as_deref().map(String::as_str)) {
         Ok(payload) => payload,
         Err(err) if !yes && password.is_none() && err.to_string().contains("password required") => {
-            let mut prompted = prompt_import_password(reader, writer)?;
-            let decoded = decode_exchange_blob(&bytes, Some(prompted.as_str()));
-            prompted.zeroize();
-            decoded?
+            let prompted = prompt_import_password(reader, writer)?;
+            decode_exchange_blob(&bytes, Some(prompted.as_str()))?
         }
         Err(err) if yes && password.is_none() && err.to_string().contains("password required") => {
             let diag = nite_core::diagnostic::Diagnostic::problem(
@@ -80,12 +70,8 @@ fn execute_with_io<R: BufRead, W: Write>(
             .example("nite import ./backup.nx");
             return Err(nite_core::error::Error::Config(diag.render()));
         }
-        Err(err) => {
-            password.iter_mut().for_each(|p| p.zeroize());
-            return Err(err);
-        }
+        Err(err) => return Err(err),
     };
-    password.iter_mut().for_each(|p| p.zeroize());
     drop(password);
 
     let mut conn = init::setup()?;
@@ -133,21 +119,18 @@ fn prompt_import_path<R: BufRead, W: Write>(
 fn prompt_import_password<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
-) -> nite_core::error::Result<String> {
+) -> nite_core::error::Result<Zeroizing<String>> {
     write!(writer, "Decryption password: ")?;
     writer.flush()?;
 
-    let mut line = String::new();
+    let mut line = Zeroizing::new(String::new());
     let bytes = reader.read_line(&mut line)?;
     if bytes == 0 || line.trim().is_empty() {
-        line.zeroize();
         return Err(nite_core::error::Error::Config(
             "Decryption password is required.".to_string(),
         ));
     }
-    let pw = line.trim().to_string();
-    line.zeroize();
-    Ok(pw)
+    Ok(Zeroizing::new(line.trim().to_string()))
 }
 
 fn import_payload_transactionally<R: BufRead, W: Write>(
@@ -587,5 +570,98 @@ mod tests {
         let err = result.unwrap_err().to_string();
         assert!(err.contains("non-interactive mode"), "Error was: {err}");
         assert!(err.contains("nite import ./backup.nx"), "Error was: {err}");
+    }
+
+    #[test]
+    fn prompt_conflict_action_handles_single_choices_uppercase_all_and_eof() {
+        let mut out = Vec::new();
+
+        let mut remembered = None;
+        let mut reader_o = std::io::Cursor::new(b"o\n".to_vec());
+        let action_o = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered,
+            &mut reader_o,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(action_o, ImportConflictAction::Overwrite);
+        assert_eq!(remembered, None);
+
+        let mut reader_s = std::io::Cursor::new(b"s\n".to_vec());
+        let action_s = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered,
+            &mut reader_s,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(action_s, ImportConflictAction::Skip);
+        assert_eq!(remembered, None);
+
+        let mut reader_upper_o = std::io::Cursor::new(b"O\n".to_vec());
+        let action_upper_o = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered,
+            &mut reader_upper_o,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(action_upper_o, ImportConflictAction::Overwrite);
+        assert_eq!(remembered, Some(RememberedConflictChoice::OverwriteAll));
+
+        let mut empty_reader = std::io::Cursor::new(Vec::<u8>::new());
+        let action_remembered_overwrite = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered,
+            &mut empty_reader,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(action_remembered_overwrite, ImportConflictAction::Overwrite);
+
+        let mut remembered_skip_all = None;
+        let mut reader_upper_s = std::io::Cursor::new(b"S\n".to_vec());
+        let action_upper_s = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered_skip_all,
+            &mut reader_upper_s,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(action_upper_s, ImportConflictAction::Skip);
+        assert_eq!(remembered_skip_all, Some(RememberedConflictChoice::SkipAll));
+
+        let mut remembered_eof = None;
+        let mut reader_eof = std::io::Cursor::new(Vec::<u8>::new());
+        let action_eof = prompt_conflict_action(
+            &sample_trigger(),
+            &sample_existing(),
+            &mut remembered_eof,
+            &mut reader_eof,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(action_eof, ImportConflictAction::Skip);
+        assert_eq!(remembered_eof, None);
+    }
+
+    #[test]
+    fn prompt_import_password_rejects_blank_and_eof() {
+        for input in [b"   \n".as_slice(), b"\n".as_slice(), b"".as_slice()] {
+            let mut reader = std::io::Cursor::new(input.to_vec());
+            let mut out = Vec::new();
+            let err = prompt_import_password(&mut reader, &mut out).unwrap_err();
+            assert!(
+                err.to_string().contains("Decryption password is required."),
+                "Unexpected error for {:?}: {err}",
+                input
+            );
+        }
     }
 }

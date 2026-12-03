@@ -32,6 +32,8 @@ fn removed_subcommands_are_rejected_by_cli_parser() {
         "ai",
         "workspace",
         "ws",
+        "set",
+        "remove",
     ] {
         assert!(
             Cli::try_parse_from(["nite", sub]).is_err(),

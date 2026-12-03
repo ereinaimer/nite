@@ -6,7 +6,7 @@ use nite_core::exchange::{
     default_export_path, encode_exchange_blob, export_triggers, resolve_export_path,
     validate_export_password,
 };
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 pub fn execute(
     path: Option<PathBuf>,
@@ -21,11 +21,13 @@ pub fn execute(
 
 fn execute_with_io<R: BufRead, W: Write>(
     path: Option<PathBuf>,
-    mut password: Option<String>,
+    password: Option<String>,
     yes: bool,
     reader: &mut R,
     writer: &mut W,
 ) -> nite_core::error::Result<()> {
+    let mut password = password.map(Zeroizing::new);
+
     let resolved_path = if let Some(p) = path {
         resolve_export_path(Some(p))?
     } else if yes {
@@ -34,12 +36,9 @@ fn execute_with_io<R: BufRead, W: Write>(
         prompt_export_path(reader, writer)?
     };
 
-    match password.as_deref() {
+    match password.as_deref().map(String::as_str) {
         Some(pw) if !pw.is_empty() => {
-            if let Err(err) = validate_export_password(pw) {
-                password.iter_mut().for_each(|p| p.zeroize());
-                return Err(err);
-            }
+            validate_export_password(pw)?;
         }
         Some(_) => {}
         None if !yes => {
@@ -48,14 +47,13 @@ fn execute_with_io<R: BufRead, W: Write>(
         None => {}
     }
 
-    let mut normalized_password = password.take().filter(|pw| !pw.is_empty());
+    let normalized_password = password.filter(|pw| !pw.is_empty());
 
     let conn = init::setup()?;
     let payload = export_triggers(&conn)?;
-    let encoded = encode_exchange_blob(&payload, normalized_password.as_deref());
-    if let Some(ref mut pw) = normalized_password {
-        pw.zeroize();
-    }
+    let encoded =
+        encode_exchange_blob(&payload, normalized_password.as_deref().map(String::as_str));
+    drop(normalized_password);
     let encoded = encoded.map_err(|err| {
         let diag = nite_core::diagnostic::Diagnostic::problem(format!(
             "Cannot prepare export data: {err}"
@@ -112,20 +110,19 @@ fn prompt_export_path<R: BufRead, W: Write>(
 fn prompt_export_password<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
-) -> nite_core::error::Result<Option<String>> {
+) -> nite_core::error::Result<Option<Zeroizing<String>>> {
     loop {
         write!(writer, "Encryption password (leave blank for none): ")?;
         writer.flush()?;
 
-        let mut line = String::new();
+        let mut line = Zeroizing::new(String::new());
         let bytes = reader.read_line(&mut line)?;
         if bytes == 0 {
-            line.zeroize();
             return Ok(None);
         }
 
-        let trimmed = line.trim().to_string();
-        line.zeroize();
+        let trimmed = Zeroizing::new(line.trim().to_string());
+        drop(line);
         if trimmed.is_empty() {
             return Ok(None);
         }
@@ -133,8 +130,7 @@ fn prompt_export_password<R: BufRead, W: Write>(
         match validate_export_password(&trimmed) {
             Ok(()) => return Ok(Some(trimmed)),
             Err(err) => {
-                let mut bad = trimmed;
-                bad.zeroize();
+                drop(trimmed);
                 writeln!(writer, "{err}")?;
             }
         }
@@ -247,5 +243,32 @@ mod tests {
         unsafe { std::env::remove_var("NITE_DATA_DIR") };
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn prompt_export_password_retries_short_password_and_returns_valid() {
+        let mut reader = std::io::Cursor::new(b"short\nhunter222\n".to_vec());
+        let mut out = Vec::new();
+
+        let pw = prompt_export_password(&mut reader, &mut out)
+            .unwrap()
+            .expect("expected valid password");
+
+        assert_eq!(pw.as_str(), "hunter222");
+        let output = String::from_utf8(out).unwrap();
+        assert!(
+            output.contains("at least"),
+            "Expected short-password validation message, got: {output}"
+        );
+    }
+
+    #[test]
+    fn prompt_export_password_blank_and_eof_return_none() {
+        for input in [b"\n".as_slice(), b"   \n".as_slice(), b"".as_slice()] {
+            let mut reader = std::io::Cursor::new(input.to_vec());
+            let mut out = Vec::new();
+            let pw = prompt_export_password(&mut reader, &mut out).unwrap();
+            assert!(pw.is_none(), "expected None for input {:?}", input);
+        }
     }
 }
