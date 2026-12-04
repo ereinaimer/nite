@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod outbox;
 pub mod quota;
 pub mod settings;
@@ -7,6 +8,15 @@ pub mod tier;
 pub mod triggers;
 pub mod workspaces;
 
+pub use clipboard::{
+    ClipboardEntryDetail, ClipboardEntryRow, ClipboardEntrySummary, ClipboardEntryType,
+    ClipboardListQuery, ClipboardPage, MAX_IMAGE_PAYLOAD_BYTES, MAX_TEXT_PAYLOAD_BYTES,
+    NewClipboardEntry, PREVIEW_MAX_CHARS, RecordedClipboardResult, blob_sha256_hex,
+    build_preview_text, canonical_content_hash, clear_clipboard_history, delete_clipboard_entry,
+    get_clipboard_entry, list_clipboard_entries, list_recent_clip_texts, now_unix_ms,
+    promote_clipboard_entry, purge_deleted_clipboard_tombstones, record_clipboard_entry,
+    search_clipboard_entries, set_clipboard_entry_pinned,
+};
 pub use outbox::{
     OutboxEntry, delete_outbox_batch, delete_outbox_entry, enqueue_outbox, fetch_outbox_batch,
     get_sync_checkpoint, record_outbox_failure, reset_sync_checkpoints, set_sync_checkpoint,

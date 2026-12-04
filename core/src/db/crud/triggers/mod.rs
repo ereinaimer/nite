@@ -41,6 +41,7 @@ pub use overlap::{
 pub use usage::{increment_usage_count_by_trigger, record_expansion_usage};
 
 pub use hex;
+pub(crate) use trigger_set::with_transaction;
 pub use trigger_set::{
     AddOutcome, ExistingTriggerUpdate, MAX_TRIGGER_LENGTH, NewEntry, NewTrigger, PreparedTrigger,
     add_trigger, add_trigger_by_type, add_trigger_by_type_with_case, add_trigger_with_case,

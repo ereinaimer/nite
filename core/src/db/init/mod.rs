@@ -60,6 +60,8 @@ pub fn purge_local_database() -> Result<()> {
         if let Ok(conn) = open_connection_at(&db_path) {
             let _ = conn.execute_batch(
                 "PRAGMA foreign_keys = OFF;
+                 DELETE FROM clipboard_entries;
+                 DELETE FROM clipboard_blobs;
                  DELETE FROM trigger_aliases;
                  DELETE FROM scripts;
                  DELETE FROM assets;

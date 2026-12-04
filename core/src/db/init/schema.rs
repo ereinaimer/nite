@@ -204,7 +204,49 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS sync_checkpoints (
             entity_type    TEXT PRIMARY KEY,
             last_synced_at INTEGER NOT NULL DEFAULT 0
-        );",
+        );
+
+        CREATE TABLE IF NOT EXISTS clipboard_blobs (
+            hash               TEXT    PRIMARY KEY,
+            mime_type          TEXT    NOT NULL,
+            byte_size          INTEGER NOT NULL,
+            compressed_content BLOB    NOT NULL,
+            created_at         INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS clipboard_entries (
+            id                  TEXT    PRIMARY KEY,
+            content_hash        TEXT    NOT NULL,
+            entry_type          TEXT    NOT NULL,
+            plain_text          TEXT    NOT NULL DEFAULT '',
+            preview_text        TEXT    NOT NULL DEFAULT '',
+            blob_hash           TEXT    REFERENCES clipboard_blobs(hash),
+            image_width         INTEGER,
+            image_height        INTEGER,
+            byte_size           INTEGER NOT NULL DEFAULT 0,
+            source_app          TEXT,
+            source_window_title TEXT,
+            device_id           TEXT    NOT NULL DEFAULT '',
+            is_pinned           BOOLEAN NOT NULL DEFAULT 0,
+            copy_count          INTEGER NOT NULL DEFAULT 1,
+            last_copied_at      INTEGER NOT NULL,
+            created_at          INTEGER NOT NULL,
+            updated_at          INTEGER NOT NULL,
+            version             INTEGER NOT NULL DEFAULT 1,
+            is_deleted          BOOLEAN NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_clipboard_entries_order
+            ON clipboard_entries(is_deleted, is_pinned DESC, last_copied_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_clipboard_entries_hash
+            ON clipboard_entries(content_hash, is_deleted);
+
+        CREATE INDEX IF NOT EXISTS idx_clipboard_entries_sync
+            ON clipboard_entries(version, updated_at);
+
+        CREATE INDEX IF NOT EXISTS idx_clipboard_entries_blob
+            ON clipboard_entries(blob_hash);",
     )
     .map_err(|e| {
         if super::is_rusqlite_corrupt(&e) {
@@ -357,6 +399,7 @@ mod tests {
             "app_stats",
             "trigger_daily_stats",
             "activity_events",
+            "clipboard_entries",
         ] {
             let has_is_synced: bool = conn
                 .query_row(
@@ -371,6 +414,64 @@ mod tests {
                 !has_is_synced,
                 "table {table} must NOT have is_synced column"
             );
+        }
+    }
+
+    #[test]
+    fn test_clipboard_tables_created() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&conn).unwrap();
+
+        for table in &["clipboard_blobs", "clipboard_entries"] {
+            let exists: bool = conn
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='{table}')"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "{table} table should be created by ensure_schema");
+        }
+
+        let blob_cols: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('clipboard_blobs') WHERE name IN ('hash', 'mime_type', 'byte_size', 'compressed_content', 'created_at')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(blob_cols, 5, "clipboard_blobs must contain all 5 columns");
+
+        let entry_cols: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('clipboard_entries') WHERE name IN ('id', 'content_hash', 'entry_type', 'plain_text', 'preview_text', 'blob_hash', 'image_width', 'image_height', 'byte_size', 'source_app', 'source_window_title', 'device_id', 'is_pinned', 'copy_count', 'last_copied_at', 'created_at', 'updated_at', 'version', 'is_deleted')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            entry_cols, 19,
+            "clipboard_entries must contain all 19 columns"
+        );
+
+        for index in &[
+            "idx_clipboard_entries_order",
+            "idx_clipboard_entries_hash",
+            "idx_clipboard_entries_sync",
+            "idx_clipboard_entries_blob",
+        ] {
+            let exists: bool = conn
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='{index}')"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "{index} index should be created by ensure_schema");
         }
     }
 
