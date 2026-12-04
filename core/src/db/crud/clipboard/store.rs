@@ -83,7 +83,7 @@ pub(crate) fn load_blob_decompressed(conn: &Connection, hash: &str) -> Result<Op
     Ok(Some(raw))
 }
 
-fn enqueue_clipboard_outbox(conn: &Connection, id: &str, operation: &str) -> Result<()> {
+pub(crate) fn enqueue_clipboard_outbox(conn: &Connection, id: &str, operation: &str) -> Result<()> {
     enqueue_outbox(
         conn,
         "clipboard_entry",

@@ -506,3 +506,79 @@ CREATE TRIGGER trg_trigger_daily_stats_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION public.set_current_timestamp_updated_at();
 
+-- ----------------------------------------------------------------------------
+-- 8b. Clipboard History (Synced Across User Devices)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.clipboard_entries (
+    id                  UUID        PRIMARY KEY,
+    user_id             UUID        NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+    device_id           TEXT        NOT NULL DEFAULT '',
+    content_hash        TEXT        NOT NULL,
+    entry_type          TEXT        NOT NULL,
+    plain_text          TEXT        NOT NULL DEFAULT '',
+    preview_text        TEXT        NOT NULL DEFAULT '',
+    blob_hash           TEXT,
+    html_compressed_b64 TEXT,
+    image_width         INTEGER,
+    image_height        INTEGER,
+    byte_size           BIGINT      NOT NULL DEFAULT 0,
+    source_app          TEXT,
+    source_window_title TEXT,
+    is_pinned           BOOLEAN     NOT NULL DEFAULT false,
+    copy_count          BIGINT      NOT NULL DEFAULT 1,
+    last_copied_at      BIGINT      NOT NULL DEFAULT 0,
+    created_at          BIGINT      NOT NULL DEFAULT 0,
+    version             BIGINT      NOT NULL DEFAULT 1,
+    is_deleted          BOOLEAN     NOT NULL DEFAULT false,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.clipboard_entries ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can manage their own clipboard entries" ON public.clipboard_entries;
+CREATE POLICY "Users can manage their own clipboard entries"
+    ON public.clipboard_entries
+    FOR ALL
+    USING (auth.uid() = user_id)
+    WITH CHECK (auth.uid() = user_id);
+
+CREATE INDEX IF NOT EXISTS idx_clipboard_entries_user_updated
+    ON public.clipboard_entries (user_id, updated_at DESC);
+
+GRANT ALL ON TABLE public.clipboard_entries TO authenticated;
+GRANT ALL ON TABLE public.clipboard_entries TO service_role;
+
+CREATE OR REPLACE FUNCTION public.reconcile_clipboard_upsert()
+RETURNS trigger AS $$
+BEGIN
+    IF NEW.version < OLD.version OR (NEW.version = OLD.version AND NEW.updated_at < OLD.updated_at) THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_reconcile_clipboard_upsert ON public.clipboard_entries;
+CREATE TRIGGER trg_reconcile_clipboard_upsert
+    BEFORE UPDATE ON public.clipboard_entries
+    FOR EACH ROW
+    EXECUTE FUNCTION public.reconcile_clipboard_upsert();
+
+DROP TRIGGER IF EXISTS trg_clipboard_entries_updated_at ON public.clipboard_entries;
+DROP TRIGGER IF EXISTS trg_set_clipboard_entries_updated_at ON public.clipboard_entries;
+CREATE TRIGGER trg_set_clipboard_entries_updated_at
+    BEFORE UPDATE ON public.clipboard_entries
+    FOR EACH ROW
+    EXECUTE FUNCTION public.set_current_timestamp_updated_at();
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit)
+VALUES ('clipboard-blobs', 'clipboard-blobs', false, 27262976)
+ON CONFLICT (id) DO UPDATE SET file_size_limit = EXCLUDED.file_size_limit;
+
+DROP POLICY IF EXISTS "Users can access their own clipboard blobs" ON storage.objects;
+CREATE POLICY "Users can access their own clipboard blobs"
+    ON storage.objects
+    FOR ALL
+    TO authenticated
+    USING (bucket_id = 'clipboard-blobs' AND auth.uid()::text = (storage.foldername(name))[1])
+    WITH CHECK (bucket_id = 'clipboard-blobs' AND auth.uid()::text = (storage.foldername(name))[1]);

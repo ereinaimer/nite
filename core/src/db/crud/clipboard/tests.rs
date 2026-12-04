@@ -420,3 +420,275 @@ fn test_shared_blob_retained_when_one_of_two_entries_purged() {
         .unwrap();
     assert_eq!(blob_count_after, 0);
 }
+
+#[test]
+fn test_serialize_and_reconcile_text_and_html_roundtrip() {
+    let (_d1, conn1) = open_test_db();
+    let (_d2, conn2) = open_test_db();
+
+    let text = record_clipboard_entry(
+        &conn1,
+        NewClipboardEntry::text(
+            "plain hello".into(),
+            Some("notepad.exe".into()),
+            Some("notes.txt".into()),
+            "dev-a".into(),
+        ),
+    )
+    .unwrap();
+    let text_payload = serialize_clipboard_entry_to_cloud(&conn1, &text.summary.id)
+        .unwrap()
+        .unwrap();
+    assert!(text_payload.html_compressed_b64.is_none());
+    assert!(text_payload.blob_hash.is_none());
+
+    // Verify RFC3339 updated_at serialization roundtrips cleanly through JSON.
+    let json_val = serde_json::to_value(&text_payload).unwrap();
+    assert!(json_val["updated_at"].is_string());
+    let decoded_text_payload: CloudClipboardEntryPayload =
+        serde_json::from_value(json_val).unwrap();
+    assert_eq!(decoded_text_payload.updated_at, text_payload.updated_at);
+
+    assert_eq!(
+        reconcile_cloud_clipboard_entry(&conn2, &decoded_text_payload, None).unwrap(),
+        ClipboardReconcileOutcome::InsertedRemote
+    );
+    let pulled_text = get_clipboard_entry(&conn2, &text.summary.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pulled_text.plain_text, "plain hello");
+
+    let html = record_clipboard_entry(
+        &conn1,
+        NewClipboardEntry::html(
+            "<b>hi</b>".into(),
+            Some("hi".into()),
+            Some("edge.exe".into()),
+            Some("tab".into()),
+            "dev-a".into(),
+        ),
+    )
+    .unwrap();
+
+    let payload = serialize_clipboard_entry_to_cloud(&conn1, &html.summary.id)
+        .unwrap()
+        .unwrap();
+    assert!(payload.html_compressed_b64.is_some());
+
+    let outcome = reconcile_cloud_clipboard_entry(&conn2, &payload, None).unwrap();
+    assert_eq!(outcome, ClipboardReconcileOutcome::InsertedRemote);
+
+    let pulled = get_clipboard_entry(&conn2, &html.summary.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pulled.html_content.as_deref(), Some("<b>hi</b>"));
+    assert_eq!(pulled.plain_text, "hi");
+}
+
+#[test]
+fn test_reconcile_lww_and_cross_device_content_hash_merge() {
+    let (_d, conn) = open_test_db();
+    let local = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::text("shared copy".into(), None, None, "dev-a".into()),
+    )
+    .unwrap();
+
+    let remote_dup = CloudClipboardEntryPayload {
+        user_id: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        device_id: "dev-b".into(),
+        content_hash: local.summary.content_hash.clone(),
+        entry_type: "text".into(),
+        plain_text: "shared copy".into(),
+        preview_text: "shared copy".into(),
+        blob_hash: None,
+        html_compressed_b64: None,
+        image_width: None,
+        image_height: None,
+        byte_size: 11,
+        source_app: Some("notes".into()),
+        source_window_title: None,
+        is_pinned: true,
+        copy_count: 3,
+        last_copied_at: local.summary.last_copied_at + 5000,
+        created_at: local.summary.created_at,
+        version: 2,
+        is_deleted: false,
+        updated_at: local.summary.updated_at + 5,
+    };
+
+    let outcome = reconcile_cloud_clipboard_entry(&conn, &remote_dup, None).unwrap();
+    assert_eq!(outcome, ClipboardReconcileOutcome::MergedDuplicate);
+
+    let page = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert!(page.entries[0].is_pinned);
+    assert_eq!(page.entries[0].copy_count, 3);
+    assert_eq!(page.entries[0].source_app.as_deref(), Some("notes"));
+
+    // Replaying the same duplicate payload must not create duplicates or re-increment version/count.
+    let replay = reconcile_cloud_clipboard_entry(&conn, &remote_dup, None).unwrap();
+    assert_eq!(replay, ClipboardReconcileOutcome::LocalNewer);
+    let page_after = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+    assert_eq!(page_after.entries.len(), 1);
+    assert_eq!(page_after.entries[0].copy_count, 3);
+}
+
+#[test]
+fn test_reconcile_image_verifies_blob_hash_and_stores_zstd() {
+    let (_d, conn) = open_test_db();
+    let png = vec![0x89, b'P', b'N', b'G', 7, 7, 7, 7];
+    let blob_hash = blob_sha256_hex(&png);
+    let content_hash = canonical_content_hash(ClipboardEntryType::Image, &png);
+    let zstd_bytes = zstd::bulk::compress(&png, 3).unwrap();
+
+    let bad_zstd = zstd::bulk::compress(b"wrong", 3).unwrap();
+    let remote = CloudClipboardEntryPayload {
+        user_id: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        device_id: "dev-b".into(),
+        content_hash,
+        entry_type: "image".into(),
+        plain_text: String::new(),
+        preview_text: String::new(),
+        blob_hash: Some(blob_hash.clone()),
+        html_compressed_b64: None,
+        image_width: Some(4),
+        image_height: Some(4),
+        byte_size: png.len() as i64,
+        source_app: None,
+        source_window_title: None,
+        is_pinned: false,
+        copy_count: 1,
+        last_copied_at: 2_000_000,
+        created_at: 2_000_000,
+        version: 1,
+        is_deleted: false,
+        updated_at: 2_000,
+    };
+
+    let mismatch_err =
+        reconcile_cloud_clipboard_entry(&conn, &remote, Some(&bad_zstd)).unwrap_err();
+    assert!(matches!(mismatch_err, crate::Error::Service(_)));
+    assert!(reconcile_cloud_clipboard_entry(&conn, &remote, None).is_err());
+
+    let ok = reconcile_cloud_clipboard_entry(&conn, &remote, Some(&zstd_bytes)).unwrap();
+    assert_eq!(ok, ClipboardReconcileOutcome::InsertedRemote);
+    let detail = get_clipboard_entry(&conn, &remote.id).unwrap().unwrap();
+    assert_eq!(detail.image_png_bytes.as_deref(), Some(png.as_slice()));
+
+    let serialized = serialize_clipboard_entry_to_cloud(&conn, &remote.id)
+        .unwrap()
+        .unwrap();
+    assert!(serialized.html_compressed_b64.is_none());
+    assert_eq!(serialized.blob_hash.as_deref(), Some(blob_hash.as_str()));
+
+    let (mime, raw_len, zstd_loaded) = load_clipboard_blob_zstd(&conn, &blob_hash)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mime, "image/png");
+    assert_eq!(raw_len, png.len());
+    assert_eq!(zstd::bulk::decompress(&zstd_loaded, 64).unwrap(), png);
+}
+
+#[test]
+fn test_reconcile_lww_updates_local_newer_in_sync_and_remote_tombstones() {
+    let (_d, conn) = open_test_db();
+    let local = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::text("hello world".into(), None, None, "dev-a".into()),
+    )
+    .unwrap();
+    let promoted = promote_clipboard_entry(&conn, &local.summary.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(promoted.version, 2);
+
+    // Older remote version -> LocalNewer
+    let mut remote = serialize_clipboard_entry_to_cloud(&conn, &local.summary.id)
+        .unwrap()
+        .unwrap();
+    let current_snapshot = remote.clone();
+    remote.version = 1;
+    assert_eq!(
+        reconcile_cloud_clipboard_entry(&conn, &remote, None).unwrap(),
+        ClipboardReconcileOutcome::LocalNewer
+    );
+
+    // Equal (version, updated_at) -> InSync and clears outbox
+    assert_eq!(
+        reconcile_cloud_clipboard_entry(&conn, &current_snapshot, None).unwrap(),
+        ClipboardReconcileOutcome::InSync
+    );
+    let outbox_after_sync = crate::db::crud::fetch_outbox_batch(&conn, 10).unwrap();
+    assert!(outbox_after_sync.is_empty());
+
+    // Tombstone from another device with different id & same content_hash must NOT delete local active entry
+    let other_deleted = CloudClipboardEntryPayload {
+        id: uuid::Uuid::new_v4().to_string(),
+        is_deleted: true,
+        version: 5,
+        ..current_snapshot.clone()
+    };
+    assert_eq!(
+        reconcile_cloud_clipboard_entry(&conn, &other_deleted, None).unwrap(),
+        ClipboardReconcileOutcome::InsertedRemote
+    );
+    assert!(
+        get_clipboard_entry(&conn, &local.summary.id)
+            .unwrap()
+            .is_some()
+    );
+
+    // Newer remote tombstone with matching id deletes local entry -> UpdatedFromRemote
+    let mut remote_delete = current_snapshot;
+    remote_delete.version = 3;
+    remote_delete.updated_at += 10;
+    remote_delete.is_deleted = true;
+    assert_eq!(
+        reconcile_cloud_clipboard_entry(&conn, &remote_delete, None).unwrap(),
+        ClipboardReconcileOutcome::UpdatedFromRemote
+    );
+    assert!(
+        get_clipboard_entry(&conn, &local.summary.id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn test_backfill_untracked_clipboard_entries_to_outbox() {
+    let (_d, conn) = open_test_db();
+    let active = record_clipboard_entry(&conn, sample_text("active-clip")).unwrap();
+    let deleted = record_clipboard_entry(&conn, sample_text("deleted-clip")).unwrap();
+    assert!(delete_clipboard_entry(&conn, &deleted.summary.id).unwrap());
+
+    // Clear outbox so both active and deleted entries become untracked
+    conn.execute("DELETE FROM sync_outbox", []).unwrap();
+
+    let count = backfill_untracked_clipboard_entries_to_outbox(&conn).unwrap();
+    assert_eq!(count, 2);
+
+    let batch = crate::db::crud::fetch_outbox_batch(&conn, 10).unwrap();
+    assert_eq!(batch.len(), 2);
+    let active_outbox = batch
+        .iter()
+        .find(|e| e.entity_id == active.summary.id)
+        .unwrap();
+    assert_eq!(active_outbox.entity_type, "clipboard_entry");
+    assert_eq!(active_outbox.operation, "upsert");
+
+    let deleted_outbox = batch
+        .iter()
+        .find(|e| e.entity_id == deleted.summary.id)
+        .unwrap();
+    assert_eq!(deleted_outbox.entity_type, "clipboard_entry");
+    assert_eq!(deleted_outbox.operation, "delete");
+
+    // Second run must be a no-op
+    assert_eq!(
+        backfill_untracked_clipboard_entries_to_outbox(&conn).unwrap(),
+        0
+    );
+}

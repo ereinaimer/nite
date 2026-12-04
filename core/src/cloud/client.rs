@@ -8,8 +8,8 @@ use super::types::{AuthTokens, CloudConfig, CloudProfile};
 /// Supabase cloud client managing GoTrue authentication and PostgREST endpoints.
 #[derive(Debug, Clone)]
 pub struct CloudClient {
-    config: CloudConfig,
-    client: reqwest::Client,
+    pub(crate) config: CloudConfig,
+    pub(crate) client: reqwest::Client,
 }
 
 #[derive(Deserialize)]

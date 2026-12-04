@@ -10,12 +10,14 @@ pub mod workspaces;
 
 pub use clipboard::{
     ClipboardEntryDetail, ClipboardEntryRow, ClipboardEntrySummary, ClipboardEntryType,
-    ClipboardListQuery, ClipboardPage, MAX_IMAGE_PAYLOAD_BYTES, MAX_TEXT_PAYLOAD_BYTES,
-    NewClipboardEntry, PREVIEW_MAX_CHARS, RecordedClipboardResult, blob_sha256_hex,
+    ClipboardListQuery, ClipboardPage, ClipboardReconcileOutcome, CloudClipboardEntryPayload,
+    MAX_IMAGE_PAYLOAD_BYTES, MAX_TEXT_PAYLOAD_BYTES, NewClipboardEntry, PREVIEW_MAX_CHARS,
+    RecordedClipboardResult, backfill_untracked_clipboard_entries_to_outbox, blob_sha256_hex,
     build_preview_text, canonical_content_hash, clear_clipboard_history, delete_clipboard_entry,
-    get_clipboard_entry, list_clipboard_entries, list_recent_clip_texts, now_unix_ms,
-    promote_clipboard_entry, purge_deleted_clipboard_tombstones, record_clipboard_entry,
-    search_clipboard_entries, set_clipboard_entry_pinned,
+    get_clipboard_entry, list_clipboard_entries, list_recent_clip_texts, load_clipboard_blob_zstd,
+    now_unix_ms, promote_clipboard_entry, purge_deleted_clipboard_tombstones,
+    reconcile_cloud_clipboard_entry, record_clipboard_entry, search_clipboard_entries,
+    serialize_clipboard_entry_to_cloud, set_clipboard_entry_pinned,
 };
 pub use outbox::{
     OutboxEntry, delete_outbox_batch, delete_outbox_entry, enqueue_outbox, fetch_outbox_batch,

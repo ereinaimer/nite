@@ -1,4 +1,5 @@
 pub mod store;
+pub mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -6,6 +7,11 @@ pub use store::{
     clear_clipboard_history, delete_clipboard_entry, get_clipboard_entry, list_clipboard_entries,
     list_recent_clip_texts, promote_clipboard_entry, purge_deleted_clipboard_tombstones,
     record_clipboard_entry, search_clipboard_entries, set_clipboard_entry_pinned,
+};
+pub use sync::{
+    ClipboardReconcileOutcome, CloudClipboardEntryPayload,
+    backfill_untracked_clipboard_entries_to_outbox, load_clipboard_blob_zstd,
+    reconcile_cloud_clipboard_entry, serialize_clipboard_entry_to_cloud,
 };
 
 use serde::{Deserialize, Serialize};

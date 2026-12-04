@@ -4,6 +4,7 @@ pub mod device;
 pub mod keyring;
 pub mod lease;
 pub mod oauth;
+pub mod storage;
 pub mod types;
 
 pub use client::{CloudClient, extract_jwt_email, generate_pkce_challenge};
