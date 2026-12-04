@@ -1,0 +1,128 @@
+syntax = "proto3";
+
+package nite;
+
+service ClipboardService {
+    rpc ListEntries (ListClipboardEntriesRequest) returns (ListClipboardEntriesResponse);
+    rpc SearchEntries (SearchClipboardEntriesRequest) returns (ListClipboardEntriesResponse);
+    rpc GetEntry (GetClipboardEntryRequest) returns (ClipboardEntryDetail);
+    rpc SetPinned (SetClipboardPinnedRequest) returns (ClipboardEntrySummary);
+    rpc DeleteEntry (DeleteClipboardEntryRequest) returns (DeleteClipboardEntryResponse);
+    rpc ClearHistory (ClearClipboardHistoryRequest) returns (ClearClipboardHistoryResponse);
+    rpc CopyEntry (CopyClipboardEntryRequest) returns (CopyClipboardEntryResponse);
+    rpc PasteEntry (PasteClipboardEntryRequest) returns (PasteClipboardEntryResponse);
+    rpc WatchClipboard (WatchClipboardRequest) returns (stream ClipboardEvent);
+}
+
+enum ClipboardEntryType {
+    CLIPBOARD_ENTRY_TYPE_UNSPECIFIED = 0;
+    CLIPBOARD_ENTRY_TYPE_TEXT = 1;
+    CLIPBOARD_ENTRY_TYPE_HTML = 2;
+    CLIPBOARD_ENTRY_TYPE_IMAGE = 3;
+}
+
+enum ClipboardEventType {
+    CLIPBOARD_EVENT_TYPE_UNSPECIFIED = 0;
+    CLIPBOARD_EVENT_TYPE_ADDED = 1;
+    CLIPBOARD_EVENT_TYPE_UPDATED = 2;
+    CLIPBOARD_EVENT_TYPE_DELETED = 3;
+    CLIPBOARD_EVENT_TYPE_CLEARED = 4;
+}
+
+message ClipboardEntrySummary {
+    string id = 1;
+    ClipboardEntryType entry_type = 2;
+    string preview_text = 3;
+    uint64 byte_size = 4;
+    uint32 image_width = 5;
+    uint32 image_height = 6;
+    string source_app = 7;
+    string source_window_title = 8;
+    bool is_pinned = 9;
+    int64 copy_count = 10;
+    int64 last_copied_at_ms = 11;
+    int64 created_at_ms = 12;
+}
+
+message ClipboardEntryDetail {
+    ClipboardEntrySummary summary = 1;
+    string plain_text = 2;
+    string html_content = 3;
+    bytes image_png_bytes = 4;
+}
+
+message ListClipboardEntriesRequest {
+    uint32 limit = 1;
+    uint32 offset = 2;
+    ClipboardEntryType entry_type = 3;
+    bool pinned_only = 4;
+}
+
+message SearchClipboardEntriesRequest {
+    string query = 1;
+    uint32 limit = 2;
+    uint32 offset = 3;
+    ClipboardEntryType entry_type = 4;
+    bool pinned_only = 5;
+}
+
+message ListClipboardEntriesResponse {
+    repeated ClipboardEntrySummary entries = 1;
+    uint64 total_count = 2;
+    bool has_more = 3;
+}
+
+message GetClipboardEntryRequest {
+    string id = 1;
+}
+
+message SetClipboardPinnedRequest {
+    string id = 1;
+    bool pinned = 2;
+}
+
+message DeleteClipboardEntryRequest {
+    string id = 1;
+}
+
+message DeleteClipboardEntryResponse {
+    bool deleted = 1;
+}
+
+message ClearClipboardHistoryRequest {
+    bool include_pinned = 1;
+}
+
+message ClearClipboardHistoryResponse {
+    uint64 deleted_count = 1;
+}
+
+message CopyClipboardEntryRequest {
+    string id = 1;
+    bool as_plain_text = 2;
+}
+
+message CopyClipboardEntryResponse {
+    bool success = 1;
+    ClipboardEntrySummary entry = 2;
+}
+
+message PasteClipboardEntryRequest {
+    string id = 1;
+    bool as_plain_text = 2;
+    uint32 paste_delay_ms = 3;
+}
+
+message PasteClipboardEntryResponse {
+    bool success = 1;
+    ClipboardEntrySummary entry = 2;
+}
+
+message WatchClipboardRequest {}
+
+message ClipboardEvent {
+    ClipboardEventType event_type = 1;
+    ClipboardEntrySummary entry = 2;
+    string deleted_id = 3;
+    bool cleared_include_pinned = 4;
+}

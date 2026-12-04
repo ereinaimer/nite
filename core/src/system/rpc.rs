@@ -62,6 +62,16 @@ pub async fn get_client() -> Result<
     Ok(daemon_control_client::DaemonControlClient::new(channel))
 }
 
+pub async fn get_clipboard_client() -> Result<
+    clipboard_service_client::ClipboardServiceClient<tonic::transport::Channel>,
+    tonic::transport::Error,
+> {
+    let channel = connect_to_daemon().await?;
+    Ok(clipboard_service_client::ClipboardServiceClient::new(
+        channel,
+    ))
+}
+
 /// Blocks on the daemon's `Pause`/`Resume` RPC. `Ok(())` means the
 /// daemon confirmed the transition; `Err` carries a message fit for a
 /// toast. Blocks, so call it from a synchronous thread.
@@ -312,5 +322,25 @@ mod tests {
             "request_daemon_sync should return in < 50ms when service is offline, took {:?}",
             elapsed
         );
+    }
+
+    #[test]
+    fn test_clipboard_proto_types_compiled() {
+        let summary = ClipboardEntrySummary {
+            id: "id-1".to_string(),
+            entry_type: ClipboardEntryType::Text as i32,
+            preview_text: "hello".to_string(),
+            byte_size: 5,
+            image_width: 0,
+            image_height: 0,
+            source_app: "code.exe".to_string(),
+            source_window_title: String::new(),
+            is_pinned: false,
+            copy_count: 1,
+            last_copied_at_ms: 100,
+            created_at_ms: 100,
+        };
+        assert_eq!(summary.id, "id-1");
+        assert_eq!(ClipboardEventType::Added as i32, 1);
     }
 }
