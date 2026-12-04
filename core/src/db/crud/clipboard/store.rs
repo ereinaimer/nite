@@ -101,7 +101,7 @@ pub fn record_clipboard_entry(
     let now_ms = now_unix_ms();
     let now_sec = now_unix_secs();
 
-    let (content_hash, byte_size, blob_spec): (String, usize, Option<(&str, Vec<u8>)>) =
+    let (content_hash, byte_size, blob_spec): (String, usize, Option<(&str, &[u8])>) =
         match entry.entry_type {
             ClipboardEntryType::Text => {
                 if entry.plain_text.is_empty() || entry.plain_text.trim().is_empty() {
@@ -126,23 +126,19 @@ pub fn record_clipboard_entry(
                     return Err(Error::Config("Clipboard HTML exceeds 10 MiB limit".into()));
                 }
                 let hash = canonical_content_hash(ClipboardEntryType::Html, html.as_bytes());
-                (
-                    hash,
-                    html.len(),
-                    Some(("text/html", html.as_bytes().to_vec())),
-                )
+                (hash, html.len(), Some(("text/html", html.as_bytes())))
             }
             ClipboardEntryType::Image => {
                 let png = entry
                     .image_png_bytes
-                    .as_ref()
+                    .as_deref()
                     .filter(|b| !b.is_empty())
                     .ok_or_else(|| Error::Config("Clipboard image entry cannot be empty".into()))?;
                 if png.len() > MAX_IMAGE_PAYLOAD_BYTES {
                     return Err(Error::Config("Clipboard image exceeds 25 MiB limit".into()));
                 }
                 let hash = canonical_content_hash(ClipboardEntryType::Image, png);
-                (hash, png.len(), Some(("image/png", png.clone())))
+                (hash, png.len(), Some(("image/png", png)))
             }
         };
 
@@ -187,7 +183,7 @@ pub fn record_clipboard_entry(
         }
 
         let blob_hash = if let Some((mime, raw)) = blob_spec {
-            Some(store_blob_if_missing(conn, mime, &raw, now_ms)?)
+            Some(store_blob_if_missing(conn, mime, raw, now_ms)?)
         } else {
             None
         };
@@ -289,8 +285,8 @@ fn query_page_internal(
     let total_count = total_i64.max(0) as usize;
 
     let mut page_vals = bind_vals;
-    page_vals.push((limit as i64).into());
-    page_vals.push((offset as i64).into());
+    page_vals.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
+    page_vals.push(i64::try_from(offset).unwrap_or(i64::MAX).into());
     let list_sql = format!(
         "SELECT {SUMMARY_COLS} FROM clipboard_entries WHERE {where_sql}
          ORDER BY is_pinned DESC, last_copied_at DESC, created_at DESC
@@ -472,7 +468,8 @@ pub fn list_recent_clip_texts(conn: &Connection, limit: usize) -> Result<Vec<(St
          ORDER BY last_copied_at DESC, created_at DESC
          LIMIT ?1",
     )?;
-    let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let mut items = Vec::new();
     for r in rows {
         items.push(r?);

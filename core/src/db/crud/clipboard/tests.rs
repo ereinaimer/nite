@@ -17,12 +17,13 @@ fn test_record_deduplicates_and_promotes() {
     assert!(!r1.deduplicated);
     assert_eq!(r1.summary.copy_count, 1);
 
-    let _ = record_clipboard_entry(&conn, sample_text("beta")).unwrap();
+    let beta = record_clipboard_entry(&conn, sample_text("beta")).unwrap();
     let r2 = record_clipboard_entry(&conn, sample_text("alpha")).unwrap();
     assert!(r2.deduplicated);
     assert_eq!(r2.summary.id, r1.summary.id);
     assert_eq!(r2.summary.copy_count, 2);
     assert_eq!(r2.summary.version, 2);
+    assert!(r2.summary.last_copied_at > beta.summary.last_copied_at);
 
     let page = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
     assert_eq!(page.entries.len(), 2);
@@ -180,4 +181,242 @@ fn test_preview_truncation_and_entry_type_parse() {
     let preview = build_preview_text(&long);
     assert_eq!(preview.chars().count(), PREVIEW_MAX_CHARS + 1);
     assert!(preview.ends_with('…'));
+}
+
+#[test]
+fn test_sub_ms_monotonic_ordering_and_promote() {
+    let mut prev_raw = 0i64;
+    for _ in 0..32 {
+        let ts = now_unix_ms();
+        assert!(
+            ts > prev_raw,
+            "expected now_unix_ms() to be strictly monotonic within the same ms: {ts} <= {prev_raw}"
+        );
+        prev_raw = ts;
+    }
+
+    let (_dir, conn) = open_test_db();
+    let mut ids = Vec::new();
+    let mut prev_ts = 0i64;
+    for i in 0..8 {
+        let res = record_clipboard_entry(&conn, sample_text(&format!("item-{i}"))).unwrap();
+        assert!(
+            res.summary.last_copied_at > prev_ts,
+            "expected strictly increasing last_copied_at for item-{i}: {} <= {prev_ts}",
+            res.summary.last_copied_at
+        );
+        prev_ts = res.summary.last_copied_at;
+        ids.push(res.summary.id);
+    }
+
+    // Re-recording the oldest item must strictly beat the newest item's timestamp.
+    let repromoted = record_clipboard_entry(&conn, sample_text("item-0")).unwrap();
+    assert!(repromoted.deduplicated);
+    assert!(repromoted.summary.last_copied_at > prev_ts);
+
+    let page = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+    assert_eq!(page.entries[0].id, ids[0]);
+    assert_eq!(page.entries[1].id, ids[7]);
+
+    let recent = list_recent_clip_texts(&conn, 8).unwrap();
+    assert_eq!(recent[0].0, ids[0]);
+    assert_eq!(recent[1].0, ids[7]);
+
+    // Explicitly promoting item-1 must place it ahead of item-0.
+    let promoted = promote_clipboard_entry(&conn, &ids[1]).unwrap().unwrap();
+    assert!(promoted.last_copied_at > repromoted.summary.last_copied_at);
+    let recent_after = list_recent_clip_texts(&conn, 2).unwrap();
+    assert_eq!(recent_after[0].0, ids[1]);
+    assert_eq!(recent_after[1].0, ids[0]);
+}
+
+#[test]
+fn test_search_like_wildcard_escaping() {
+    let (_dir, conn) = open_test_db();
+    let pct = record_clipboard_entry(&conn, sample_text("100% done")).unwrap();
+    let _no_pct = record_clipboard_entry(&conn, sample_text("1000 done")).unwrap();
+    let under = record_clipboard_entry(&conn, sample_text("foo_bar")).unwrap();
+    let _no_under = record_clipboard_entry(&conn, sample_text("fooxbar")).unwrap();
+    let slash = record_clipboard_entry(&conn, sample_text("path\\leaf")).unwrap();
+    let _no_slash = record_clipboard_entry(&conn, sample_text("pathxleaf")).unwrap();
+
+    let r_pct = search_clipboard_entries(&conn, "100%", &ClipboardListQuery::default()).unwrap();
+    assert_eq!(r_pct.entries.len(), 1);
+    assert_eq!(r_pct.entries[0].id, pct.summary.id);
+
+    let r_under =
+        search_clipboard_entries(&conn, "foo_bar", &ClipboardListQuery::default()).unwrap();
+    assert_eq!(r_under.entries.len(), 1);
+    assert_eq!(r_under.entries[0].id, under.summary.id);
+
+    let r_slash =
+        search_clipboard_entries(&conn, "path\\leaf", &ClipboardListQuery::default()).unwrap();
+    assert_eq!(r_slash.entries.len(), 1);
+    assert_eq!(r_slash.entries[0].id, slash.summary.id);
+}
+
+#[test]
+fn test_clear_history_include_pinned_and_query_filters_pagination() {
+    let (_dir, conn) = open_test_db();
+    let t1 = record_clipboard_entry(&conn, sample_text("text-1")).unwrap();
+    let t2 = record_clipboard_entry(&conn, sample_text("text-2")).unwrap();
+    let h1 = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::html(
+            "<p>html-1</p>".into(),
+            Some("html-1".into()),
+            None,
+            None,
+            "dev-1".into(),
+        ),
+    )
+    .unwrap();
+    let i1 = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::image(vec![1, 2, 3, 4], 4, 4, None, None, "dev-1".into()),
+    )
+    .unwrap();
+
+    set_clipboard_entry_pinned(&conn, &t1.summary.id, true).unwrap();
+
+    // Filter by entry_type
+    let html_only = list_clipboard_entries(
+        &conn,
+        &ClipboardListQuery {
+            entry_type: Some(ClipboardEntryType::Html),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(html_only.total_count, 1);
+    assert_eq!(html_only.entries[0].id, h1.summary.id);
+
+    // Filter by pinned_only
+    let pinned_only = list_clipboard_entries(
+        &conn,
+        &ClipboardListQuery {
+            pinned_only: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pinned_only.total_count, 1);
+    assert_eq!(pinned_only.entries[0].id, t1.summary.id);
+
+    // Pagination: 4 total, page size 2
+    let page1 = list_clipboard_entries(
+        &conn,
+        &ClipboardListQuery {
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(page1.total_count, 4);
+    assert_eq!(page1.entries.len(), 2);
+    assert!(page1.has_more);
+    assert_eq!(page1.entries[0].id, t1.summary.id);
+    assert_eq!(page1.entries[1].id, i1.summary.id);
+
+    let page2 = list_clipboard_entries(
+        &conn,
+        &ClipboardListQuery {
+            limit: 2,
+            offset: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(page2.total_count, 4);
+    assert_eq!(page2.entries.len(), 2);
+    assert!(!page2.has_more);
+    assert_eq!(page2.entries[0].id, h1.summary.id);
+    assert_eq!(page2.entries[1].id, t2.summary.id);
+
+    // Extreme limit/offset values clamp safely without overflow or SQL error.
+    let extreme = list_clipboard_entries(
+        &conn,
+        &ClipboardListQuery {
+            limit: usize::MAX,
+            offset: usize::MAX,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(extreme.entries.is_empty());
+    assert!(!extreme.has_more);
+    assert!(list_recent_clip_texts(&conn, usize::MAX).is_ok());
+
+    // Clear including pinned removes all 4 entries.
+    let cleared = clear_clipboard_history(&conn, true).unwrap();
+    assert_eq!(cleared, 4);
+    let after = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+    assert_eq!(after.total_count, 0);
+    assert!(after.entries.is_empty());
+}
+
+#[test]
+fn test_shared_blob_retained_when_one_of_two_entries_purged() {
+    let (_dir, conn) = open_test_db();
+    let shared_payload = b"<b>shared-bytes</b>".to_vec();
+    let html_entry = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::html(
+            String::from_utf8(shared_payload.clone()).unwrap(),
+            Some("shared-bytes".into()),
+            None,
+            None,
+            "dev-1".into(),
+        ),
+    )
+    .unwrap();
+    let img_entry = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::image(shared_payload, 8, 8, None, None, "dev-1".into()),
+    )
+    .unwrap();
+
+    assert_eq!(html_entry.summary.blob_hash, img_entry.summary.blob_hash);
+    assert_ne!(
+        html_entry.summary.content_hash,
+        img_entry.summary.content_hash
+    );
+
+    // Tombstone and purge only the HTML entry; the image entry still references the blob.
+    assert!(delete_clipboard_entry(&conn, &html_entry.summary.id).unwrap());
+    conn.execute(
+        "UPDATE clipboard_entries SET updated_at = 1 WHERE id = ?1",
+        [&html_entry.summary.id],
+    )
+    .unwrap();
+    let purged = purge_deleted_clipboard_tombstones(&conn, 30 * 86400).unwrap();
+    assert_eq!(purged, 1);
+
+    let blob_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM clipboard_blobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(blob_count, 1);
+
+    let surviving = get_clipboard_entry(&conn, &img_entry.summary.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        surviving.image_png_bytes.as_deref(),
+        Some(b"<b>shared-bytes</b>".as_slice())
+    );
+
+    // Purging the second entry drops the last reference, so blob GC removes it.
+    assert!(delete_clipboard_entry(&conn, &img_entry.summary.id).unwrap());
+    conn.execute(
+        "UPDATE clipboard_entries SET updated_at = 1 WHERE id = ?1",
+        [&img_entry.summary.id],
+    )
+    .unwrap();
+    let purged2 = purge_deleted_clipboard_tombstones(&conn, 30 * 86400).unwrap();
+    assert_eq!(purged2, 1);
+    let blob_count_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM clipboard_blobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(blob_count_after, 0);
 }

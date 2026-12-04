@@ -247,6 +247,14 @@ pub fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let prev = LAST_MS.fetch_max(current, Ordering::Relaxed);
-    prev.max(current)
+    loop {
+        let prev = LAST_MS.load(Ordering::Relaxed);
+        let next = current.max(prev.saturating_add(1));
+        if LAST_MS
+            .compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return next;
+        }
+    }
 }
