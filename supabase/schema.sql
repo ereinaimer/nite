@@ -554,6 +554,7 @@ BEGIN
     IF NEW.version < OLD.version OR (NEW.version = OLD.version AND NEW.updated_at < OLD.updated_at) THEN
         RETURN OLD;
     END IF;
+    NEW.updated_at = now();
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -566,10 +567,6 @@ CREATE TRIGGER trg_reconcile_clipboard_upsert
 
 DROP TRIGGER IF EXISTS trg_clipboard_entries_updated_at ON public.clipboard_entries;
 DROP TRIGGER IF EXISTS trg_set_clipboard_entries_updated_at ON public.clipboard_entries;
-CREATE TRIGGER trg_set_clipboard_entries_updated_at
-    BEFORE UPDATE ON public.clipboard_entries
-    FOR EACH ROW
-    EXECUTE FUNCTION public.set_current_timestamp_updated_at();
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit)
 VALUES ('clipboard-blobs', 'clipboard-blobs', false, 27262976)

@@ -256,15 +256,19 @@ fn ensure_remote_blob(
         return Ok(None);
     }
 
+    if matches!(
+        entry_type,
+        ClipboardEntryType::Text | ClipboardEntryType::Html
+    ) && payload.plain_text.len() > MAX_TEXT_PAYLOAD_BYTES
+    {
+        return Err(Error::Service(format!(
+            "Clipboard {} exceeds {MAX_TEXT_PAYLOAD_BYTES} byte limit",
+            entry_type.as_str()
+        )));
+    }
+
     match entry_type {
-        ClipboardEntryType::Text => {
-            if payload.plain_text.len() > MAX_TEXT_PAYLOAD_BYTES {
-                return Err(Error::Service(format!(
-                    "Clipboard text exceeds {MAX_TEXT_PAYLOAD_BYTES} byte limit"
-                )));
-            }
-            Ok(None)
-        }
+        ClipboardEntryType::Text => Ok(None),
         ClipboardEntryType::Html => {
             let expected_hash = payload
                 .blob_hash
@@ -353,6 +357,11 @@ fn clear_clipboard_outbox(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+fn replace_clipboard_outbox(conn: &Connection, id: &str, operation: &str) -> Result<()> {
+    clear_clipboard_outbox(conn, id)?;
+    enqueue_clipboard_outbox(conn, id, operation)
+}
+
 fn is_remote_lww_newer(
     remote_version: i64,
     remote_updated_at: i64,
@@ -363,19 +372,216 @@ fn is_remote_lww_newer(
         || (remote_version == local_version && remote_updated_at > local_updated_at)
 }
 
+struct ClipboardWriteParams<'a> {
+    id: &'a str,
+    content_hash: &'a str,
+    entry_type: &'a str,
+    plain_text: &'a str,
+    preview_text: &'a str,
+    blob_hash: Option<&'a str>,
+    image_width: Option<u32>,
+    image_height: Option<u32>,
+    byte_size: i64,
+    source_app: Option<&'a str>,
+    source_window_title: Option<&'a str>,
+    device_id: &'a str,
+    is_pinned: bool,
+    copy_count: i64,
+    last_copied_at: i64,
+    created_at: i64,
+    updated_at: i64,
+    version: i64,
+    is_deleted: bool,
+}
+
+impl<'a> ClipboardWriteParams<'a> {
+    fn from_payload(
+        payload: &'a CloudClipboardEntryPayload,
+        entry_type: ClipboardEntryType,
+        preview_text: &'a str,
+        blob_hash: Option<&'a str>,
+        created_at: i64,
+    ) -> Self {
+        Self {
+            id: &payload.id,
+            content_hash: &payload.content_hash,
+            entry_type: entry_type.as_str(),
+            plain_text: &payload.plain_text,
+            preview_text,
+            blob_hash,
+            image_width: payload.image_width,
+            image_height: payload.image_height,
+            byte_size: payload.byte_size.max(0),
+            source_app: payload.source_app.as_deref(),
+            source_window_title: payload.source_window_title.as_deref(),
+            device_id: &payload.device_id,
+            is_pinned: payload.is_pinned,
+            copy_count: payload.copy_count,
+            last_copied_at: payload.last_copied_at,
+            created_at,
+            updated_at: payload.updated_at,
+            version: payload.version,
+            is_deleted: payload.is_deleted,
+        }
+    }
+
+    fn tombstone_for_local(local: &'a LocalClipboardRow, updated_at: i64) -> Self {
+        Self {
+            id: &local.id,
+            content_hash: &local.content_hash,
+            entry_type: &local.entry_type,
+            plain_text: "",
+            preview_text: "",
+            blob_hash: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 0,
+            source_app: None,
+            source_window_title: None,
+            device_id: &local.device_id,
+            is_pinned: false,
+            copy_count: 1,
+            last_copied_at: local.last_copied_at,
+            created_at: local.created_at,
+            updated_at,
+            version: local.version.saturating_add(1),
+            is_deleted: true,
+        }
+    }
+
+    fn tombstone_for_payload(
+        payload: &'a CloudClipboardEntryPayload,
+        entry_type: ClipboardEntryType,
+        updated_at: i64,
+    ) -> Self {
+        Self {
+            id: &payload.id,
+            content_hash: &payload.content_hash,
+            entry_type: entry_type.as_str(),
+            plain_text: "",
+            preview_text: "",
+            blob_hash: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 0,
+            source_app: None,
+            source_window_title: None,
+            device_id: &payload.device_id,
+            is_pinned: false,
+            copy_count: 1,
+            last_copied_at: payload.last_copied_at,
+            created_at: payload.created_at,
+            updated_at,
+            version: payload.version.saturating_add(1),
+            is_deleted: true,
+        }
+    }
+}
+
+fn upsert_clipboard_row(conn: &Connection, row: &ClipboardWriteParams<'_>) -> Result<()> {
+    conn.execute(
+        "INSERT INTO clipboard_entries (
+            id, content_hash, entry_type, plain_text, preview_text, blob_hash,
+            image_width, image_height, byte_size, source_app, source_window_title,
+            device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at,
+            version, is_deleted
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+        ON CONFLICT(id) DO UPDATE SET
+            content_hash = excluded.content_hash,
+            entry_type = excluded.entry_type,
+            plain_text = excluded.plain_text,
+            preview_text = excluded.preview_text,
+            blob_hash = excluded.blob_hash,
+            image_width = excluded.image_width,
+            image_height = excluded.image_height,
+            byte_size = excluded.byte_size,
+            source_app = excluded.source_app,
+            source_window_title = excluded.source_window_title,
+            device_id = excluded.device_id,
+            is_pinned = excluded.is_pinned,
+            copy_count = excluded.copy_count,
+            last_copied_at = excluded.last_copied_at,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at,
+            version = excluded.version,
+            is_deleted = excluded.is_deleted",
+        params![
+            row.id,
+            row.content_hash,
+            row.entry_type,
+            row.plain_text,
+            row.preview_text,
+            row.blob_hash,
+            row.image_width.map(i64::from),
+            row.image_height.map(i64::from),
+            row.byte_size,
+            row.source_app,
+            row.source_window_title,
+            row.device_id,
+            row.is_pinned,
+            row.copy_count,
+            row.last_copied_at,
+            row.created_at,
+            row.updated_at,
+            row.version,
+            row.is_deleted,
+        ],
+    )?;
+    Ok(())
+}
+
+fn find_active_by_content_hash(
+    conn: &Connection,
+    content_hash: &str,
+    exclude_id: Option<&str>,
+) -> Result<Option<LocalClipboardRow>> {
+    if let Some(excluded) = exclude_id {
+        let sql = format!(
+            "SELECT {SYNC_COLS} FROM clipboard_entries
+             WHERE content_hash = ?1 AND is_deleted = 0 AND id != ?2
+             LIMIT 1"
+        );
+        Ok(conn
+            .query_row(&sql, params![content_hash, excluded], map_sync_row)
+            .optional()?)
+    } else {
+        let sql = format!(
+            "SELECT {SYNC_COLS} FROM clipboard_entries
+             WHERE content_hash = ?1 AND is_deleted = 0
+             LIMIT 1"
+        );
+        Ok(conn
+            .query_row(&sql, [content_hash], map_sync_row)
+            .optional()?)
+    }
+}
+
 fn merge_duplicate_row(
     conn: &Connection,
     local: &LocalClipboardRow,
     payload: &CloudClipboardEntryPayload,
     entry_type: ClipboardEntryType,
-    resolved_blob_hash: Option<String>,
+    image_zstd_bytes: Option<&[u8]>,
 ) -> Result<()> {
+    if local.id == payload.id {
+        return Err(Error::Config(format!(
+            "Cannot merge clipboard entry {} with itself",
+            local.id
+        )));
+    }
+
     let remote_newer = is_remote_lww_newer(
         payload.version,
         payload.updated_at,
         local.version,
         local.updated_at,
     );
+    // Break exact (version, updated_at) ties deterministically by lexicographically smaller ID
+    // so both devices choose identical source metadata regardless of sync order.
+    let remote_wins_metadata = remote_newer
+        || (payload.version == local.version
+            && payload.updated_at == local.updated_at
+            && payload.id < local.id);
 
     let merged_is_pinned = local.is_pinned || payload.is_pinned;
     let merged_copy_count = local.copy_count.max(payload.copy_count);
@@ -403,7 +609,7 @@ fn merge_duplicate_row(
         merged_source_app,
         merged_source_title,
         merged_device_id,
-    ) = if remote_newer {
+    ) = if remote_wins_metadata {
         (
             entry_type.as_str(),
             if payload.plain_text.is_empty() {
@@ -421,7 +627,7 @@ fn merge_duplicate_row(
             if payload.byte_size > 0 {
                 payload.byte_size
             } else {
-                local.byte_size
+                local.byte_size.max(0)
             },
             payload
                 .source_app
@@ -440,11 +646,23 @@ fn merge_duplicate_row(
     } else {
         (
             local.entry_type.as_str(),
-            local.plain_text.as_str(),
-            local.preview_text.clone(),
+            if local.plain_text.is_empty() {
+                payload.plain_text.as_str()
+            } else {
+                local.plain_text.as_str()
+            },
+            if local.preview_text.is_empty() && local.plain_text.is_empty() {
+                resolved_preview(payload)
+            } else {
+                local.preview_text.clone()
+            },
             local.image_width.or(payload.image_width),
             local.image_height.or(payload.image_height),
-            local.byte_size,
+            if local.byte_size > 0 {
+                local.byte_size
+            } else {
+                payload.byte_size.max(0)
+            },
             local
                 .source_app
                 .as_deref()
@@ -453,74 +671,69 @@ fn merge_duplicate_row(
                 .source_window_title
                 .as_deref()
                 .or(payload.source_window_title.as_deref()),
-            local.device_id.as_str(),
+            if local.device_id.is_empty() {
+                payload.device_id.as_str()
+            } else {
+                local.device_id.as_str()
+            },
         )
     };
-    let merged_blob_hash = local.blob_hash.clone().or(resolved_blob_hash);
 
-    conn.execute(
-        "UPDATE clipboard_entries
-         SET entry_type = ?2,
-             plain_text = ?3,
-             preview_text = ?4,
-             blob_hash = ?5,
-             image_width = ?6,
-             image_height = ?7,
-             byte_size = ?8,
-             source_app = ?9,
-             source_window_title = ?10,
-             device_id = ?11,
-             is_pinned = ?12,
-             copy_count = ?13,
-             last_copied_at = ?14,
-             created_at = ?15,
-             updated_at = ?16,
-             version = ?17
-         WHERE id = ?1",
-        params![
-            &local.id,
-            merged_type,
-            merged_plain,
-            &merged_preview,
-            &merged_blob_hash,
-            merged_width.map(i64::from),
-            merged_height.map(i64::from),
-            merged_byte_size,
-            merged_source_app,
-            merged_source_title,
-            merged_device_id,
-            merged_is_pinned,
-            merged_copy_count,
-            merged_last_copied_at,
-            merged_created_at,
-            merged_updated_at,
-            merged_version,
-        ],
-    )?;
-    enqueue_clipboard_outbox(conn, &local.id, "upsert")?;
+    let resolved_blob_hash = ensure_remote_blob(conn, entry_type, payload, image_zstd_bytes)?;
+    let merged_blob_hash = if remote_wins_metadata {
+        resolved_blob_hash.or_else(|| local.blob_hash.clone())
+    } else {
+        local.blob_hash.clone().or(resolved_blob_hash)
+    };
 
-    // Tombstone the duplicate remote ID locally and queue its deletion so both
-    // local and cloud states converge to one active entry without re-merging.
-    let tombstone_version = payload.version.saturating_add(1);
-    conn.execute(
-        "INSERT INTO clipboard_entries (
-            id, content_hash, entry_type, plain_text, preview_text, blob_hash,
-            image_width, image_height, byte_size, source_app, source_window_title,
-            device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at,
-            version, is_deleted
-        ) VALUES (?1, ?2, ?3, '', '', NULL, NULL, NULL, 0, NULL, NULL, ?4, 0, 1, ?5, ?6, ?7, ?8, 1)",
-        params![
-            &payload.id,
-            &payload.content_hash,
-            entry_type.as_str(),
-            &payload.device_id,
-            payload.last_copied_at,
-            payload.created_at,
-            merged_updated_at,
-            tombstone_version,
-        ],
+    // Immutable lexicographical survivor rule (`min(local.id, payload.id)`) ensures all
+    // devices converge to the exact same active ID and tombstoned duplicate ID.
+    let (survivor_id, tombstone_params, outbox_upsert_id, outbox_delete_id) =
+        if local.id <= payload.id {
+            (
+                local.id.as_str(),
+                ClipboardWriteParams::tombstone_for_payload(payload, entry_type, merged_updated_at),
+                local.id.as_str(),
+                payload.id.as_str(),
+            )
+        } else {
+            (
+                payload.id.as_str(),
+                ClipboardWriteParams::tombstone_for_local(local, merged_updated_at),
+                payload.id.as_str(),
+                local.id.as_str(),
+            )
+        };
+
+    // Apply tombstone before upserting survivor so only one active row per content_hash exists at any step.
+    upsert_clipboard_row(conn, &tombstone_params)?;
+    upsert_clipboard_row(
+        conn,
+        &ClipboardWriteParams {
+            id: survivor_id,
+            content_hash: &local.content_hash,
+            entry_type: merged_type,
+            plain_text: merged_plain,
+            preview_text: &merged_preview,
+            blob_hash: merged_blob_hash.as_deref(),
+            image_width: merged_width,
+            image_height: merged_height,
+            byte_size: merged_byte_size,
+            source_app: merged_source_app,
+            source_window_title: merged_source_title,
+            device_id: merged_device_id,
+            is_pinned: merged_is_pinned,
+            copy_count: merged_copy_count,
+            last_copied_at: merged_last_copied_at,
+            created_at: merged_created_at,
+            updated_at: merged_updated_at,
+            version: merged_version,
+            is_deleted: false,
+        },
     )?;
-    enqueue_clipboard_outbox(conn, &payload.id, "delete")?;
+
+    replace_clipboard_outbox(conn, outbox_upsert_id, "upsert")?;
+    replace_clipboard_outbox(conn, outbox_delete_id, "delete")?;
     Ok(())
 }
 
@@ -537,21 +750,36 @@ pub fn reconcile_cloud_clipboard_entry(
         ))
     })?;
 
-    let by_id_sql = format!("SELECT {SYNC_COLS} FROM clipboard_entries WHERE id = ?1");
-    let local_by_id: Option<(LocalClipboardRow, bool)> = conn
-        .query_row(&by_id_sql, [&payload.id], |r| {
-            Ok((map_sync_row(r)?, r.get(18)?))
-        })
-        .optional()?;
+    with_transaction(conn, || {
+        let by_id_sql = format!("SELECT {SYNC_COLS} FROM clipboard_entries WHERE id = ?1");
+        let local_by_id: Option<(LocalClipboardRow, bool)> = conn
+            .query_row(&by_id_sql, [&payload.id], |r| {
+                Ok((map_sync_row(r)?, r.get(18)?))
+            })
+            .optional()?;
 
-    if let Some((local, _is_deleted)) = local_by_id {
-        if is_remote_lww_newer(
-            payload.version,
-            payload.updated_at,
-            local.version,
-            local.updated_at,
-        ) {
-            return with_transaction(conn, || {
+        if let Some((local, local_was_deleted)) = local_by_id {
+            if is_remote_lww_newer(
+                payload.version,
+                payload.updated_at,
+                local.version,
+                local.updated_at,
+            ) {
+                if local_was_deleted
+                    && !payload.is_deleted
+                    && let Some(existing_active) =
+                        find_active_by_content_hash(conn, &payload.content_hash, Some(&payload.id))?
+                {
+                    merge_duplicate_row(
+                        conn,
+                        &existing_active,
+                        payload,
+                        entry_type,
+                        image_zstd_bytes,
+                    )?;
+                    return Ok(ClipboardReconcileOutcome::MergedDuplicate);
+                }
+
                 let resolved_blob_hash =
                     ensure_remote_blob(conn, entry_type, payload, image_zstd_bytes)?;
                 let preview = resolved_preview(payload);
@@ -560,112 +788,49 @@ pub fn reconcile_cloud_clipboard_entry(
                 } else {
                     local.created_at
                 };
-                conn.execute(
-                    "UPDATE clipboard_entries
-                     SET content_hash = ?2,
-                         entry_type = ?3,
-                         plain_text = ?4,
-                         preview_text = ?5,
-                         blob_hash = ?6,
-                         image_width = ?7,
-                         image_height = ?8,
-                         byte_size = ?9,
-                         source_app = ?10,
-                         source_window_title = ?11,
-                         device_id = ?12,
-                         is_pinned = ?13,
-                         copy_count = ?14,
-                         last_copied_at = ?15,
-                         created_at = ?16,
-                         updated_at = ?17,
-                         version = ?18,
-                         is_deleted = ?19
-                     WHERE id = ?1",
-                    params![
-                        &payload.id,
-                        &payload.content_hash,
-                        entry_type.as_str(),
-                        &payload.plain_text,
+                upsert_clipboard_row(
+                    conn,
+                    &ClipboardWriteParams::from_payload(
+                        payload,
+                        entry_type,
                         &preview,
-                        &resolved_blob_hash,
-                        payload.image_width.map(i64::from),
-                        payload.image_height.map(i64::from),
-                        payload.byte_size.max(0),
-                        &payload.source_app,
-                        &payload.source_window_title,
-                        &payload.device_id,
-                        payload.is_pinned,
-                        payload.copy_count,
-                        payload.last_copied_at,
+                        resolved_blob_hash.as_deref(),
                         created_at,
-                        payload.updated_at,
-                        payload.version,
-                        payload.is_deleted,
-                    ],
+                    ),
                 )?;
                 clear_clipboard_outbox(conn, &payload.id)?;
-                Ok(ClipboardReconcileOutcome::UpdatedFromRemote)
-            });
-        } else if is_remote_lww_newer(
-            local.version,
-            local.updated_at,
-            payload.version,
-            payload.updated_at,
-        ) {
-            return Ok(ClipboardReconcileOutcome::LocalNewer);
-        } else {
-            clear_clipboard_outbox(conn, &payload.id)?;
-            return Ok(ClipboardReconcileOutcome::InSync);
-        }
-    }
-
-    with_transaction(conn, || {
-        if !payload.is_deleted {
-            let by_hash_sql = format!(
-                "SELECT {SYNC_COLS} FROM clipboard_entries WHERE content_hash = ?1 AND is_deleted = 0 LIMIT 1"
-            );
-            let existing_active: Option<LocalClipboardRow> = conn
-                .query_row(&by_hash_sql, [&payload.content_hash], map_sync_row)
-                .optional()?;
-
-            if let Some(local) = existing_active {
-                let resolved_blob_hash =
-                    ensure_remote_blob(conn, entry_type, payload, image_zstd_bytes)?;
-                merge_duplicate_row(conn, &local, payload, entry_type, resolved_blob_hash)?;
-                return Ok(ClipboardReconcileOutcome::MergedDuplicate);
+                return Ok(ClipboardReconcileOutcome::UpdatedFromRemote);
+            } else if is_remote_lww_newer(
+                local.version,
+                local.updated_at,
+                payload.version,
+                payload.updated_at,
+            ) {
+                return Ok(ClipboardReconcileOutcome::LocalNewer);
+            } else {
+                clear_clipboard_outbox(conn, &payload.id)?;
+                return Ok(ClipboardReconcileOutcome::InSync);
             }
+        }
+
+        if !payload.is_deleted
+            && let Some(local) = find_active_by_content_hash(conn, &payload.content_hash, None)?
+        {
+            merge_duplicate_row(conn, &local, payload, entry_type, image_zstd_bytes)?;
+            return Ok(ClipboardReconcileOutcome::MergedDuplicate);
         }
 
         let resolved_blob_hash = ensure_remote_blob(conn, entry_type, payload, image_zstd_bytes)?;
         let preview = resolved_preview(payload);
-        conn.execute(
-            "INSERT INTO clipboard_entries (
-                id, content_hash, entry_type, plain_text, preview_text, blob_hash,
-                image_width, image_height, byte_size, source_app, source_window_title,
-                device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at,
-                version, is_deleted
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-            params![
-                &payload.id,
-                &payload.content_hash,
-                entry_type.as_str(),
-                &payload.plain_text,
+        upsert_clipboard_row(
+            conn,
+            &ClipboardWriteParams::from_payload(
+                payload,
+                entry_type,
                 &preview,
-                &resolved_blob_hash,
-                payload.image_width.map(i64::from),
-                payload.image_height.map(i64::from),
-                payload.byte_size.max(0),
-                &payload.source_app,
-                &payload.source_window_title,
-                &payload.device_id,
-                payload.is_pinned,
-                payload.copy_count,
-                payload.last_copied_at,
+                resolved_blob_hash.as_deref(),
                 payload.created_at,
-                payload.updated_at,
-                payload.version,
-                payload.is_deleted,
-            ],
+            ),
         )?;
         Ok(ClipboardReconcileOutcome::InsertedRemote)
     })

@@ -1,6 +1,9 @@
 use super::client::CloudClient;
 use super::types::AuthTokens;
 use bytes::Bytes;
+use std::time::Duration;
+
+const STORAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl CloudClient {
     /// Resolves an absolute Supabase Storage object endpoint URL.
@@ -47,6 +50,7 @@ impl CloudClient {
         self.send_storage_with_refresh(tokens, |access_token| {
             self.client
                 .post(&url)
+                .timeout(STORAGE_TRANSFER_TIMEOUT)
                 .header("apikey", &self.config.anon_key)
                 .header("Authorization", format!("Bearer {access_token}"))
                 .header("x-upsert", "true")
@@ -67,6 +71,7 @@ impl CloudClient {
         self.send_storage_with_refresh(tokens, |access_token| {
             self.client
                 .get(&url)
+                .timeout(STORAGE_TRANSFER_TIMEOUT)
                 .header("apikey", &self.config.anon_key)
                 .header("Authorization", format!("Bearer {access_token}"))
         })

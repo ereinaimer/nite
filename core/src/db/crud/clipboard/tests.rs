@@ -692,3 +692,323 @@ fn test_backfill_untracked_clipboard_entries_to_outbox() {
         0
     );
 }
+
+fn rewrite_entry_id(conn: &rusqlite::Connection, old_id: &str, new_id: &str) {
+    conn.execute(
+        "UPDATE clipboard_entries SET id = ?2 WHERE id = ?1",
+        rusqlite::params![old_id, new_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sync_outbox SET entity_id = ?2, payload = json_object('id', ?2) WHERE entity_type = 'clipboard_entry' AND entity_id = ?1",
+        rusqlite::params![old_id, new_id],
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_two_device_concurrent_duplicate_merge_converges_deterministically() {
+    let (_da, conn_a) = open_test_db();
+    let (_db, conn_b) = open_test_db();
+
+    let id_a = "00000000-0000-4000-8000-000000000001";
+    let id_b = "00000000-0000-4000-8000-000000000002";
+
+    let rec_a = record_clipboard_entry(
+        &conn_a,
+        NewClipboardEntry::text(
+            "identical".into(),
+            Some("app-a".into()),
+            Some("win-a".into()),
+            "dev-a".into(),
+        ),
+    )
+    .unwrap();
+    rewrite_entry_id(&conn_a, &rec_a.summary.id, id_a);
+
+    let rec_b = record_clipboard_entry(
+        &conn_b,
+        NewClipboardEntry::text(
+            "identical".into(),
+            Some("app-b".into()),
+            Some("win-b".into()),
+            "dev-b".into(),
+        ),
+    )
+    .unwrap();
+    rewrite_entry_id(&conn_b, &rec_b.summary.id, id_b);
+    set_clipboard_entry_pinned(&conn_b, id_b, true).unwrap();
+    promote_clipboard_entry(&conn_b, id_b).unwrap();
+
+    let payload_a = serialize_clipboard_entry_to_cloud(&conn_a, id_a)
+        .unwrap()
+        .unwrap();
+    let payload_b = serialize_clipboard_entry_to_cloud(&conn_b, id_b)
+        .unwrap()
+        .unwrap();
+
+    // Both devices concurrently pull each other's offline copy.
+    assert_eq!(
+        reconcile_cloud_clipboard_entry(&conn_a, &payload_b, None).unwrap(),
+        ClipboardReconcileOutcome::MergedDuplicate
+    );
+    assert_eq!(
+        reconcile_cloud_clipboard_entry(&conn_b, &payload_a, None).unwrap(),
+        ClipboardReconcileOutcome::MergedDuplicate
+    );
+
+    for conn in [&conn_a, &conn_b] {
+        let page = list_clipboard_entries(conn, &ClipboardListQuery::default()).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        let survivor = &page.entries[0];
+        assert_eq!(survivor.id, id_a);
+        assert!(survivor.is_pinned);
+        assert_eq!(survivor.copy_count, 2);
+        assert_eq!(survivor.source_app.as_deref(), Some("app-b"));
+        assert_eq!(survivor.version, 4);
+
+        let (tomb_deleted, tomb_blob, tomb_version): (bool, Option<String>, i64) = conn
+            .query_row(
+                "SELECT is_deleted, blob_hash, version FROM clipboard_entries WHERE id = ?1",
+                [id_b],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(tomb_deleted);
+        assert!(tomb_blob.is_none());
+        assert_eq!(tomb_version, 4);
+
+        let outbox = crate::db::crud::fetch_outbox_batch(conn, 10).unwrap();
+        assert!(
+            outbox
+                .iter()
+                .any(|e| e.entity_id == id_a && e.operation == "upsert")
+        );
+        assert!(
+            outbox
+                .iter()
+                .any(|e| e.entity_id == id_b && e.operation == "delete")
+        );
+    }
+
+    // Round-trip the converged payloads back across devices: must stay converged on id_a.
+    let converged_a_survivor = serialize_clipboard_entry_to_cloud(&conn_a, id_a)
+        .unwrap()
+        .unwrap();
+    let converged_a_tombstone = serialize_clipboard_entry_to_cloud(&conn_a, id_b)
+        .unwrap()
+        .unwrap();
+    let outcome_surv =
+        reconcile_cloud_clipboard_entry(&conn_b, &converged_a_survivor, None).unwrap();
+    assert!(matches!(
+        outcome_surv,
+        ClipboardReconcileOutcome::InSync
+            | ClipboardReconcileOutcome::UpdatedFromRemote
+            | ClipboardReconcileOutcome::LocalNewer
+    ));
+    let outcome_tomb =
+        reconcile_cloud_clipboard_entry(&conn_b, &converged_a_tombstone, None).unwrap();
+    assert!(matches!(
+        outcome_tomb,
+        ClipboardReconcileOutcome::InSync
+            | ClipboardReconcileOutcome::UpdatedFromRemote
+            | ClipboardReconcileOutcome::LocalNewer
+    ));
+
+    let page_b_after = list_clipboard_entries(&conn_b, &ClipboardListQuery::default()).unwrap();
+    assert_eq!(page_b_after.entries.len(), 1);
+    assert_eq!(page_b_after.entries[0].id, id_a);
+}
+
+#[test]
+fn test_reconcile_rejects_oversized_html_plain_text() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
+    let (_d, conn) = open_test_db();
+    let html = b"<b>ok</b>";
+    let compressed = zstd::bulk::compress(html.as_slice(), 3).unwrap();
+    let b64 = STANDARD.encode(&compressed);
+    let blob_hash = blob_sha256_hex(html);
+    let content_hash = canonical_content_hash(ClipboardEntryType::Html, html);
+
+    let oversized_payload = CloudClipboardEntryPayload {
+        user_id: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        device_id: "dev-remote".into(),
+        content_hash,
+        entry_type: "html".into(),
+        plain_text: "x".repeat(MAX_TEXT_PAYLOAD_BYTES + 1),
+        preview_text: "x".into(),
+        blob_hash: Some(blob_hash),
+        html_compressed_b64: Some(b64),
+        image_width: None,
+        image_height: None,
+        byte_size: html.len() as i64,
+        source_app: None,
+        source_window_title: None,
+        is_pinned: false,
+        copy_count: 1,
+        last_copied_at: 1_000_000,
+        created_at: 1_000_000,
+        version: 1,
+        is_deleted: false,
+        updated_at: 1_000,
+    };
+
+    let err = reconcile_cloud_clipboard_entry(&conn, &oversized_payload, None).unwrap_err();
+    assert!(matches!(err, crate::Error::Service(_)));
+
+    // Even when the HTML blob is already cached locally, oversized plain_text must still fail.
+    record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::html(
+            "<b>ok</b>".into(),
+            Some("ok".into()),
+            None,
+            None,
+            "dev-a".into(),
+        ),
+    )
+    .unwrap();
+    let second_oversized = CloudClipboardEntryPayload {
+        id: uuid::Uuid::new_v4().to_string(),
+        html_compressed_b64: None,
+        ..oversized_payload
+    };
+    let err2 = reconcile_cloud_clipboard_entry(&conn, &second_oversized, None).unwrap_err();
+    assert!(matches!(err2, crate::Error::Service(_)));
+}
+
+#[test]
+fn test_reconcile_tombstone_resurrection_merges_with_existing_active_hash() {
+    // Case A: existing active ID < resurrected tombstone ID -> active ID survives, tombstone stays deleted
+    {
+        let (_d, conn) = open_test_db();
+        let active_id = "00000000-0000-4000-8000-000000000001";
+        let tomb_id = "00000000-0000-4000-8000-000000000002";
+
+        let active = record_clipboard_entry(&conn, sample_text("dup-resurrect-a")).unwrap();
+        rewrite_entry_id(&conn, &active.summary.id, active_id);
+
+        conn.execute(
+            "INSERT INTO clipboard_entries (
+                id, content_hash, entry_type, plain_text, preview_text, blob_hash,
+                image_width, image_height, byte_size, source_app, source_window_title,
+                device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at,
+                version, is_deleted
+            ) VALUES (?1, ?2, 'text', '', '', NULL, NULL, NULL, 0, NULL, NULL, 'dev-b', 0, 1, 1000, 1000, 100, 1, 1)",
+            rusqlite::params![tomb_id, &active.summary.content_hash],
+        )
+        .unwrap();
+
+        let resurrect_payload = CloudClipboardEntryPayload {
+            user_id: None,
+            id: tomb_id.to_string(),
+            device_id: "dev-b".into(),
+            content_hash: active.summary.content_hash.clone(),
+            entry_type: "text".into(),
+            plain_text: "dup-resurrect-a".into(),
+            preview_text: "dup-resurrect-a".into(),
+            blob_hash: None,
+            html_compressed_b64: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 15,
+            source_app: Some("notes".into()),
+            source_window_title: None,
+            is_pinned: true,
+            copy_count: 5,
+            last_copied_at: active.summary.last_copied_at + 1000,
+            created_at: active.summary.created_at,
+            version: 3,
+            is_deleted: false,
+            updated_at: active.summary.updated_at + 10,
+        };
+
+        assert_eq!(
+            reconcile_cloud_clipboard_entry(&conn, &resurrect_payload, None).unwrap(),
+            ClipboardReconcileOutcome::MergedDuplicate
+        );
+        let page = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].id, active_id);
+        assert!(page.entries[0].is_pinned);
+        assert_eq!(page.entries[0].copy_count, 5);
+        assert_eq!(page.entries[0].version, 4);
+
+        let tomb_deleted: bool = conn
+            .query_row(
+                "SELECT is_deleted FROM clipboard_entries WHERE id = ?1",
+                [tomb_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(tomb_deleted);
+    }
+
+    // Case B: resurrected tombstone ID < existing active ID -> resurrected ID survives, old active tombstoned
+    {
+        let (_d, conn) = open_test_db();
+        let tomb_id = "00000000-0000-4000-8000-00000000000a";
+        let active_id = "00000000-0000-4000-8000-00000000000b";
+
+        let active = record_clipboard_entry(&conn, sample_text("dup-resurrect-b")).unwrap();
+        rewrite_entry_id(&conn, &active.summary.id, active_id);
+
+        conn.execute(
+            "INSERT INTO clipboard_entries (
+                id, content_hash, entry_type, plain_text, preview_text, blob_hash,
+                image_width, image_height, byte_size, source_app, source_window_title,
+                device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at,
+                version, is_deleted
+            ) VALUES (?1, ?2, 'text', '', '', NULL, NULL, NULL, 0, NULL, NULL, 'dev-b', 0, 1, 1000, 1000, 100, 1, 1)",
+            rusqlite::params![tomb_id, &active.summary.content_hash],
+        )
+        .unwrap();
+
+        let resurrect_payload = CloudClipboardEntryPayload {
+            user_id: None,
+            id: tomb_id.to_string(),
+            device_id: "dev-b".into(),
+            content_hash: active.summary.content_hash.clone(),
+            entry_type: "text".into(),
+            plain_text: "dup-resurrect-b".into(),
+            preview_text: "dup-resurrect-b".into(),
+            blob_hash: None,
+            html_compressed_b64: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 15,
+            source_app: Some("notes".into()),
+            source_window_title: None,
+            is_pinned: true,
+            copy_count: 4,
+            last_copied_at: active.summary.last_copied_at + 1000,
+            created_at: active.summary.created_at,
+            version: 3,
+            is_deleted: false,
+            updated_at: active.summary.updated_at + 10,
+        };
+
+        assert_eq!(
+            reconcile_cloud_clipboard_entry(&conn, &resurrect_payload, None).unwrap(),
+            ClipboardReconcileOutcome::MergedDuplicate
+        );
+        let page = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].id, tomb_id);
+        assert!(page.entries[0].is_pinned);
+        assert_eq!(page.entries[0].copy_count, 4);
+        assert_eq!(page.entries[0].version, 4);
+
+        let old_active_deleted: bool = conn
+            .query_row(
+                "SELECT is_deleted FROM clipboard_entries WHERE id = ?1",
+                [active_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(old_active_deleted);
+    }
+}
