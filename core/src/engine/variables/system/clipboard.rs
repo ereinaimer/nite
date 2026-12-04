@@ -3,21 +3,22 @@ use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub(crate) const HISTORY_CAPACITY: usize = 3;
-pub const MAX_PAYLOAD_BYTES: usize = 1_048_576; // 1MB
+pub const MAX_HOT_CACHE_BYTES: usize = 1_048_576; // 1MB inline hot cache cap per entry
+pub const MAX_PAYLOAD_BYTES: usize = crate::db::crud::clipboard::MAX_TEXT_PAYLOAD_BYTES;
 
 thread_local! {
     static MOCK_CLIP: RefCell<Option<VecDeque<String>>> = const { RefCell::new(None) };
 }
 
-#[derive(Clone, Debug)]
-pub struct ClipEntry {
-    pub text: String,
-    pub timestamp: std::time::Instant,
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClipSlot {
+    Inline(String),
+    DbId(String),
 }
 
 #[derive(Clone, Debug)]
 pub struct ClipManager {
-    history: Arc<RwLock<VecDeque<ClipEntry>>>,
+    history: Arc<RwLock<VecDeque<ClipSlot>>>,
 }
 
 impl Default for ClipManager {
@@ -36,63 +37,84 @@ impl ClipManager {
     }
 
     pub fn record_text(&self, text: String) -> bool {
-        if text.len() > MAX_PAYLOAD_BYTES || text.is_empty() {
+        if text.is_empty() || text.len() > MAX_HOT_CACHE_BYTES {
             return false;
         }
-
-        self.prune_expired();
 
         let Ok(mut history) = self.history.write() else {
             tracing::warn!("clip history write lock poisoned");
             return false;
         };
 
-        if history.front().is_some_and(|current| current.text == text) {
+        if let Some(ClipSlot::Inline(current)) = history.front()
+            && current == &text
+        {
             return false;
         }
 
-        history.push_front(ClipEntry {
-            text,
-            timestamp: std::time::Instant::now(),
-        });
+        history.push_front(ClipSlot::Inline(text));
         while history.len() > HISTORY_CAPACITY {
             history.pop_back();
         }
         true
     }
 
-    pub fn get(&self, index: usize) -> Option<String> {
-        self.prune_expired();
-        let Ok(history) = self.history.read() else {
-            tracing::warn!("clip history read lock poisoned");
-            return None;
-        };
+    /// Hydrates the 3-slot hot cache from persistent clipboard history.
+    pub fn hydrate_from_db(&self, conn: &rusqlite::Connection) -> crate::Result<()> {
+        let rows = crate::db::crud::clipboard::list_recent_clip_texts(conn, HISTORY_CAPACITY)?;
+        let slots: VecDeque<ClipSlot> = rows
+            .into_iter()
+            .map(|(id, text)| {
+                if text.len() <= MAX_HOT_CACHE_BYTES {
+                    ClipSlot::Inline(text)
+                } else {
+                    ClipSlot::DbId(id)
+                }
+            })
+            .collect();
 
-        history.get(index).map(|entry| entry.text.clone())
+        if let Ok(mut history) = self.history.write() {
+            *history = slots;
+        } else {
+            tracing::warn!("clip history write lock poisoned");
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, index: usize) -> Option<String> {
+        let slot = {
+            let Ok(history) = self.history.read() else {
+                tracing::warn!("clip history read lock poisoned");
+                return None;
+            };
+            history.get(index).cloned()
+        }?;
+
+        match slot {
+            ClipSlot::Inline(text) => Some(text),
+            ClipSlot::DbId(id) => {
+                let conn = match crate::db::get_conn() {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        tracing::warn!(%err, "failed to open db connection for clip slot");
+                        return None;
+                    }
+                };
+                match crate::db::crud::clipboard::get_clipboard_entry(&conn, &id) {
+                    Ok(Some(detail)) => Some(detail.plain_text),
+                    Ok(None) => None,
+                    Err(err) => {
+                        tracing::warn!(%err, clip_id = %id, "failed to load clip slot from db");
+                        None
+                    }
+                }
+            }
+        }
     }
 
     pub fn clear(&self) {
         if let Ok(mut history) = self.history.write() {
             history.clear();
-        }
-    }
-
-    fn prune_expired(&self) {
-        const CLIPBOARD_RETENTION_SECS: u64 = 300;
-        let Some(limit) = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(CLIPBOARD_RETENTION_SECS))
-        else {
-            return;
-        };
-
-        let needs_prune = if let Ok(history) = self.history.read() {
-            history.iter().any(|entry| entry.timestamp < limit)
-        } else {
-            false
-        };
-
-        if needs_prune && let Ok(mut history) = self.history.write() {
-            history.retain(|entry| entry.timestamp >= limit);
         }
     }
 }
@@ -338,24 +360,87 @@ mod tests {
     }
 
     #[test]
-    fn test_clip_manager_prunes_expired_entries() {
+    fn test_clip_manager_retains_entries_without_ttl_expiry() {
         let manager = ClipManager::new();
+        assert!(manager.record_text("persistent".to_string()));
+        assert_eq!(manager.get(0), Some("persistent".to_string()));
+    }
 
-        // Simulate an entry older than 300 seconds retention
-        let expired_time = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(305))
-            .expect("valid instant");
-        if let Ok(mut history) = manager.history.write() {
-            history.push_front(ClipEntry {
-                text: "expired".to_string(),
-                timestamp: expired_time,
-            });
+    #[test]
+    fn test_clip_manager_hydrate_from_db_loads_three_recent_text_and_html_skipping_images() {
+        let (_dir, conn) = crate::testing::open_test_db();
+        use crate::db::crud::clipboard::{NewClipboardEntry, record_clipboard_entry};
+
+        record_clipboard_entry(
+            &conn,
+            NewClipboardEntry::text("first".into(), None, None, "d".into()),
+        )
+        .unwrap();
+        record_clipboard_entry(
+            &conn,
+            NewClipboardEntry::html(
+                "<b>second</b>".into(),
+                Some("second".into()),
+                None,
+                None,
+                "d".into(),
+            ),
+        )
+        .unwrap();
+        record_clipboard_entry(
+            &conn,
+            NewClipboardEntry::image(vec![1, 2, 3, 4], 2, 2, None, None, "d".into()),
+        )
+        .unwrap();
+        record_clipboard_entry(
+            &conn,
+            NewClipboardEntry::text("third".into(), None, None, "d".into()),
+        )
+        .unwrap();
+
+        let manager = ClipManager::new();
+        manager.hydrate_from_db(&conn).unwrap();
+
+        assert_eq!(manager.get(0), Some("third".to_string()));
+        assert_eq!(manager.get(1), Some("second".to_string()));
+        assert_eq!(manager.get(2), Some("first".to_string()));
+    }
+
+    #[test]
+    fn test_clip_manager_hydrates_oversized_text_via_id_fallback() {
+        let _guard = crate::testing::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::testing::use_shared_test_keyring();
+        let dir = tempfile::tempdir().unwrap();
+        struct EnvGuard;
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                // SAFETY: Restoring test environment under TEST_LOCK.
+                unsafe { std::env::remove_var("NITE_DATA_DIR") };
+            }
         }
+        // SAFETY: Test runs under TEST_LOCK with isolated temp NITE_DATA_DIR.
+        unsafe { std::env::set_var("NITE_DATA_DIR", dir.path()) };
+        let _env = EnvGuard;
 
-        assert_eq!(manager.get(0), None);
+        let conn = crate::db::init::setup().unwrap();
+        let big = "a".repeat(MAX_HOT_CACHE_BYTES + 64);
+        crate::db::crud::clipboard::record_clipboard_entry(
+            &conn,
+            crate::db::crud::clipboard::NewClipboardEntry::text(
+                big.clone(),
+                None,
+                None,
+                "d".into(),
+            ),
+        )
+        .unwrap();
 
-        // Fresh items are retained
-        manager.record_text("fresh".to_string());
-        assert_eq!(manager.get(0), Some("fresh".to_string()));
+        let manager = ClipManager::new();
+        manager.hydrate_from_db(&conn).unwrap();
+        let resolved = manager.get(0);
+
+        assert_eq!(resolved, Some(big));
     }
 }
