@@ -1,25 +1,213 @@
-use nite_core::engine::variables::system::clipboard::MAX_PAYLOAD_BYTES;
-use nite_core::engine::variables::system::clipboard::clip_manager;
-#[cfg(not(windows))]
-use std::thread;
-#[cfg(not(windows))]
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use crate::injector::IS_INJECTING;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Condvar, Mutex};
+use nite_core::db::crud::clipboard::{
+    ClipboardEntrySummary, ClipboardEntryType as CoreEntryType, MAX_IMAGE_PAYLOAD_BYTES,
+    MAX_TEXT_PAYLOAD_BYTES, NewClipboardEntry, canonical_content_hash, record_clipboard_entry,
+};
+use nite_core::engine::variables::system::clipboard::clip_manager;
+use nite_core::rpc::{
+    ClipboardEntrySummary as ProtoSummary, ClipboardEntryType as ProtoEntryType, ClipboardEvent,
+    ClipboardEventType,
+};
+
+use crate::platform::CapturedClipboardPayload;
+
+#[path = "clipboard_listener.rs"]
+mod listener;
 
 pub static CLIPBOARD_SHOULD_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
-static CLIPBOARD_SUSPENDED: Mutex<bool> = Mutex::new(false);
-static CLIPBOARD_CONDVAR: Condvar = Condvar::new();
+pub(super) static CLIPBOARD_SUSPENDED: Mutex<bool> = Mutex::new(false);
+pub(super) static CLIPBOARD_CONDVAR: Condvar = Condvar::new();
 
-#[cfg(windows)]
-static CLIPBOARD_HWND: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+#[allow(dead_code)] // Used by suppress_clipboard_hash (wired into ClipboardService RPCs in Task 6).
+const SUPPRESS_TTL: Duration = Duration::from_secs(2);
+static SUPPRESSED_HASHES: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+static CLIPBOARD_EVENTS: OnceLock<tokio::sync::broadcast::Sender<ClipboardEvent>> = OnceLock::new();
+static LISTENER_SYNC_NOTIFY: Mutex<Option<Arc<tokio::sync::Notify>>> = Mutex::new(None);
 
-#[cfg(windows)]
-static CLIPBOARD_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn suppressed_hashes_map() -> &'static Mutex<HashMap<String, Instant>> {
+    SUPPRESSED_HASHES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn prune_expired_suppressions(map: &mut HashMap<String, Instant>, now: Instant) {
+    map.retain(|_, expires_at| *expires_at > now);
+}
+
+pub fn clipboard_event_sender() -> &'static tokio::sync::broadcast::Sender<ClipboardEvent> {
+    CLIPBOARD_EVENTS.get_or_init(|| {
+        let (tx, _) = tokio::sync::broadcast::channel(128);
+        tx
+    })
+}
+
+pub fn emit_clipboard_event(event: ClipboardEvent) {
+    let _ = clipboard_event_sender().send(event);
+}
+
+pub fn summary_to_proto(summary: &ClipboardEntrySummary) -> ProtoSummary {
+    let entry_type = match summary.entry_type {
+        CoreEntryType::Text => ProtoEntryType::Text as i32,
+        CoreEntryType::Html => ProtoEntryType::Html as i32,
+        CoreEntryType::Image => ProtoEntryType::Image as i32,
+    };
+    ProtoSummary {
+        id: summary.id.clone(),
+        entry_type,
+        preview_text: summary.preview_text.clone(),
+        byte_size: summary.byte_size,
+        image_width: summary.image_width.unwrap_or(0),
+        image_height: summary.image_height.unwrap_or(0),
+        source_app: summary.source_app.clone().unwrap_or_default(),
+        source_window_title: summary.source_window_title.clone().unwrap_or_default(),
+        is_pinned: summary.is_pinned,
+        copy_count: summary.copy_count,
+        last_copied_at_ms: summary.last_copied_at,
+        created_at_ms: summary.created_at,
+    }
+}
+
+#[allow(dead_code)] // Called by ClipboardService CopyEntry/PasteEntry RPCs (Task 6) and unit tests.
+pub fn suppress_clipboard_hash(content_hash: &str) {
+    if content_hash.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    if let Ok(mut map) = suppressed_hashes_map().lock() {
+        prune_expired_suppressions(&mut map, now);
+        map.insert(content_hash.to_string(), now + SUPPRESS_TTL);
+    }
+}
+
+pub fn is_clipboard_hash_suppressed(content_hash: &str) -> bool {
+    if content_hash.is_empty() {
+        return false;
+    }
+    let now = Instant::now();
+    let Ok(mut map) = suppressed_hashes_map().lock() else {
+        return false;
+    };
+    prune_expired_suppressions(&mut map, now);
+    map.get(content_hash)
+        .is_some_and(|expires_at| *expires_at > now)
+}
+
+pub fn payload_content_hash(payload: &CapturedClipboardPayload) -> String {
+    match payload {
+        CapturedClipboardPayload::Text(text) => {
+            canonical_content_hash(CoreEntryType::Text, text.as_bytes())
+        }
+        CapturedClipboardPayload::Html { html, .. } => {
+            canonical_content_hash(CoreEntryType::Html, html.as_bytes())
+        }
+        CapturedClipboardPayload::Image { png_bytes, .. } => {
+            canonical_content_hash(CoreEntryType::Image, png_bytes)
+        }
+    }
+}
+
+pub fn record_captured_payload(
+    conn: &rusqlite::Connection,
+    payload: CapturedClipboardPayload,
+    source_app: Option<String>,
+    source_title: Option<String>,
+    sync_notify: Option<&tokio::sync::Notify>,
+) -> Option<ClipboardEntrySummary> {
+    let hash = payload_content_hash(&payload);
+    if is_clipboard_hash_suppressed(&hash) {
+        return None;
+    }
+
+    let device_id = nite_core::cloud::cached_device_hardware_id().to_string();
+    let entry = match payload {
+        CapturedClipboardPayload::Text(text) => {
+            if text.trim().is_empty() || text.len() > MAX_TEXT_PAYLOAD_BYTES {
+                return None;
+            }
+            NewClipboardEntry::text(text, source_app, source_title, device_id)
+        }
+        CapturedClipboardPayload::Html { html, plain_text } => {
+            if html.trim().is_empty() || html.len() > MAX_TEXT_PAYLOAD_BYTES {
+                return None;
+            }
+            NewClipboardEntry::html(html, plain_text, source_app, source_title, device_id)
+        }
+        CapturedClipboardPayload::Image {
+            png_bytes,
+            width,
+            height,
+        } => {
+            if png_bytes.is_empty() || png_bytes.len() > MAX_IMAGE_PAYLOAD_BYTES {
+                return None;
+            }
+            NewClipboardEntry::image(
+                png_bytes,
+                width,
+                height,
+                source_app,
+                source_title,
+                device_id,
+            )
+        }
+    };
+
+    let recorded = match record_clipboard_entry(conn, entry) {
+        Ok(res) => res,
+        Err(err) => {
+            tracing::warn!(%err, "Failed to persist captured clipboard entry");
+            return None;
+        }
+    };
+
+    if let Err(err) = clip_manager().hydrate_from_db(conn) {
+        tracing::warn!(%err, "Failed to hydrate clip_manager after clipboard capture");
+    }
+
+    let event_type = if recorded.deduplicated {
+        ClipboardEventType::Updated
+    } else {
+        ClipboardEventType::Added
+    };
+
+    emit_clipboard_event(ClipboardEvent {
+        event_type: event_type as i32,
+        entry: Some(summary_to_proto(&recorded.summary)),
+        deleted_id: String::new(),
+        cleared_include_pinned: false,
+    });
+
+    if let Some(notify) = sync_notify {
+        notify.notify_one();
+    }
+
+    Some(recorded.summary)
+}
+
+fn capture_source_context() -> (Option<String>, Option<String>) {
+    match crate::platform::get_active_window_info() {
+        Some(info) => (
+            info.exec_name.filter(|s| !s.trim().is_empty()),
+            info.title.filter(|s| !s.trim().is_empty()),
+        ),
+        None => (None, None),
+    }
+}
+
+pub(super) fn persist_captured_payload(payload: CapturedClipboardPayload) {
+    let Ok(conn) = nite_core::db::get_conn() else {
+        tracing::warn!("Failed to open DB connection for clipboard capture");
+        return;
+    };
+    let (source_app, source_title) = capture_source_context();
+    let notify = LISTENER_SYNC_NOTIFY
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let _ = record_captured_payload(&conn, payload, source_app, source_title, notify.as_deref());
+}
 
 pub fn suspend_listener() {
     {
@@ -29,406 +217,32 @@ pub fn suspend_listener() {
         };
         *suspended = true;
     }
-    #[cfg(windows)]
-    {
-        let hwnd = CLIPBOARD_HWND.load(std::sync::atomic::Ordering::Relaxed);
-        if !hwnd.is_null() {
-            use windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener;
-            // SAFETY: RemoveClipboardFormatListener is safe to call on a valid window handle.
-            unsafe {
-                let _ = RemoveClipboardFormatListener(hwnd as _);
-            }
-            tracing::debug!("Windows clipboard format listener removed (suspended)");
-        }
-    }
+    listener::on_suspend();
 }
 
 pub fn resume_listener() {
-    {
-        if let Ok(mut suspended) = CLIPBOARD_SUSPENDED.lock() {
-            *suspended = false;
-        } else {
-            tracing::warn!("Clipboard suspend lock poisoned; skipping resume flag");
-        }
+    if let Ok(mut suspended) = CLIPBOARD_SUSPENDED.lock() {
+        *suspended = false;
+    } else {
+        tracing::warn!("Clipboard suspend lock poisoned; skipping resume flag");
     }
     CLIPBOARD_CONDVAR.notify_all();
-    #[cfg(windows)]
-    {
-        let hwnd = CLIPBOARD_HWND.load(std::sync::atomic::Ordering::Relaxed);
-        if !hwnd.is_null() {
-            use windows_sys::Win32::System::DataExchange::AddClipboardFormatListener;
-            // SAFETY: AddClipboardFormatListener is safe to call on a valid window handle.
-            unsafe {
-                let _ = AddClipboardFormatListener(hwnd as _);
-            }
-            tracing::debug!("Windows clipboard format listener added (resumed)");
-        }
-    }
+    listener::on_resume();
 }
 
-#[cfg(target_os = "macos")]
-const INIT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Sleeps ~2s in short slices while clipboard capture is idle or suppressed,
-/// waking early if settings change or shutdown is requested.
-#[cfg(not(windows))]
-fn wait_while_capture_idle() {
-    let observed = nite_core::settings::settings_version();
-    for _ in 0..8 {
-        if CLIPBOARD_SHOULD_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
-            break;
-        }
-        if nite_core::settings::settings_version() != observed {
-            break;
-        }
-        thread::sleep(Duration::from_millis(250));
+pub fn start_listener(sync_notify: Option<Arc<tokio::sync::Notify>>) {
+    if let Ok(mut guard) = LISTENER_SYNC_NOTIFY.lock() {
+        *guard = sync_notify;
     }
-}
-
-#[cfg(target_os = "linux")]
-fn run_listener_once() {
-    const POLL_INTERVAL: Duration = Duration::from_millis(350);
-    let mut backoff = crate::platform::circuit_breaker::ExponentialBackoff::new(
-        Duration::from_millis(500),
-        Duration::from_secs(10),
-        2.0,
-        Duration::from_secs(30),
-    );
-
-    loop {
-        if CLIPBOARD_SHOULD_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
-            break;
-        }
-        {
-            let Ok(mut suspended) = CLIPBOARD_SUSPENDED.lock() else {
-                tracing::warn!("Clipboard suspend lock poisoned; stopping clipboard listener");
-                break;
-            };
-            while *suspended {
-                match CLIPBOARD_CONDVAR.wait(suspended) {
-                    Ok(next) => suspended = next,
-                    Err(_) => {
-                        tracing::warn!(
-                            "Clipboard suspend lock poisoned; stopping clipboard listener"
-                        );
-                        break;
-                    }
-                }
-            }
-        }
-
-        if IS_INJECTING.load(std::sync::atomic::Ordering::Relaxed) {
-            wait_while_capture_idle();
-            continue;
-        }
-
-        let read_result = crate::platform::linux::with_clipboard(try_read_clipboard_text_bounded);
-
-        match read_result {
-            Ok(Some(text)) => {
-                backoff.record_success();
-                let _ = clip_manager().record_text(text);
-                thread::sleep(POLL_INTERVAL);
-            }
-            Ok(None) => {
-                backoff.record_success();
-                thread::sleep(POLL_INTERVAL);
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "Clipboard history listener error: {}. Resetting connection.",
-                    error
-                );
-                backoff.wait();
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn run_listener_once() {
-    use objc2_app_kit::NSPasteboard;
-
-    const POLL_INTERVAL: Duration = Duration::from_millis(200);
-
-    let mut clip_opt: Option<arboard::Clipboard> = None;
-    let mut last_change_count = NSPasteboard::generalPasteboard().changeCount();
-
-    CLIPBOARD_SHOULD_SHUTDOWN.store(false, std::sync::atomic::Ordering::Relaxed);
-
-    loop {
-        if CLIPBOARD_SHOULD_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
-            break;
-        }
-        {
-            let Ok(mut suspended) = CLIPBOARD_SUSPENDED.lock() else {
-                tracing::warn!("Clipboard suspend lock poisoned; stopping clipboard listener");
-                break;
-            };
-            while *suspended {
-                match CLIPBOARD_CONDVAR.wait(suspended) {
-                    Ok(next) => suspended = next,
-                    Err(_) => {
-                        tracing::warn!(
-                            "Clipboard suspend lock poisoned; stopping clipboard listener"
-                        );
-                        break;
-                    }
-                }
-            }
-        }
-
-        if IS_INJECTING.load(std::sync::atomic::Ordering::Relaxed) {
-            wait_while_capture_idle();
-            continue;
-        }
-
-        let current = NSPasteboard::generalPasteboard().changeCount();
-        if current == last_change_count {
-            thread::sleep(POLL_INTERVAL);
-            continue;
-        }
-        last_change_count = current;
-
-        let clip = match &mut clip_opt {
-            Some(c) => c,
-            None => match arboard::Clipboard::new() {
-                Ok(c) => {
-                    clip_opt = Some(c);
-                    match clip_opt.as_mut() {
-                        Some(c) => c,
-                        None => {
-                            tracing::warn!("Clipboard handle unexpectedly lost; retrying");
-                            thread::sleep(INIT_RETRY_INTERVAL);
-                            continue;
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "Failed to initialize clipboard listener: {}. Retrying...",
-                        e
-                    );
-                    thread::sleep(INIT_RETRY_INTERVAL);
-                    continue;
-                }
-            },
-        };
-
-        match try_read_clipboard_text_bounded(clip) {
-            Ok(Some(text)) => {
-                let _ = clip_manager().record_text(text);
-                thread::sleep(POLL_INTERVAL);
-            }
-            Ok(None) => thread::sleep(POLL_INTERVAL),
-            Err(error) => {
-                tracing::warn!(
-                    "Clipboard history listener error: {}. Resetting connection.",
-                    error
-                );
-                clip_opt = None;
-                thread::sleep(INIT_RETRY_INTERVAL);
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn run_listener_once() {
-    // SAFETY: GetCurrentThreadId retrieves the OS thread ID of the calling thread.
-    // It always succeeds and has no failure modes.
-    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
-    CLIPBOARD_THREAD_ID.store(tid, std::sync::atomic::Ordering::Relaxed);
-
-    use std::ptr::null;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::System::DataExchange::{
-        AddClipboardFormatListener, RemoveClipboardFormatListener,
-    };
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-        RegisterClassW, TranslateMessage, WM_DESTROY, WNDCLASSW,
-    };
-
-    const WM_CLIPBOARDUPDATE: u32 = 0x031D;
-    static LAST_EVENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    // SAFETY: Win32 window procedure called by the OS on the thread's message queue.
-    // `hwnd` is a valid window handle created by CreateWindowExW below. The function
-    // pointer is registered via WNDCLASSW.lpfnWndProc and must have the `system` ABI.
-    unsafe extern "system" fn window_proc(
-        hwnd: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        if message == WM_CLIPBOARDUPDATE {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let last = LAST_EVENT.load(std::sync::atomic::Ordering::Relaxed);
-
-            // 50ms debounce
-            if now.saturating_sub(last) < 50 {
-                return 0;
-            }
-
-            if !IS_INJECTING.load(std::sync::atomic::Ordering::Relaxed) {
-                let mut attempt = 0;
-                while attempt < 10 {
-                    match try_read_clipboard_text_bounded() {
-                        Ok(Some(text)) => {
-                            let _ = clip_manager().record_text(text);
-                            LAST_EVENT.store(now, std::sync::atomic::Ordering::Relaxed);
-                            break;
-                        }
-                        Ok(None) => break,
-                        Err(_err) => {
-                            attempt += 1;
-                            std::thread::sleep(std::time::Duration::from_millis(15));
-                        }
-                    }
-                }
-            }
-            return 0;
-        } else if message == WM_DESTROY {
-            return 0;
-        }
-        // SAFETY: DefWindowProcW forwards unhandled messages to the default window
-        // procedure. `hwnd` is valid (created below) and `message`/`wparam`/`lparam`
-        // are the parameters passed by the OS to this window procedure.
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-    }
-
-    let class_name: Vec<u16> = "NiteClipboardMonitor"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: GetModuleHandleW(null()) returns the handle of the calling process's
-    // executable (.exe) module. Passing null is documented and always succeeds for
-    // the current process. The returned pseudo-handle is valid for the lifetime of
-    // the process and must not be freed.
-    let instance = unsafe { GetModuleHandleW(null()) };
-
-    let window_class = WNDCLASSW {
-        lpfnWndProc: Some(window_proc),
-        hInstance: instance,
-        lpszClassName: class_name.as_ptr(),
-        ..Default::default()
-    };
-
-    // SAFETY: RegisterClassW registers a window class for this process.
-    // `window_class` is a fully initialized WNDCLASSW on the stack with valid
-    // `lpfnWndProc` and `lpszClassName` pointers. The pointer to `window_class`
-    // must remain valid for the call duration (it is a stack-local). Returns 0
-    // on failure, checked below.
-    let atom = unsafe { RegisterClassW(&window_class) };
-    if atom == 0 {
-        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-        if err != 1410 {
-            // ERROR_CLASS_ALREADY_EXISTS
-            tracing::error!("Failed to register clipboard monitor window class: {}", err);
-            return;
-        }
-    }
-
-    // SAFETY: CreateWindowExW creates a message-only window (HWND_MESSAGE) that
-    // receives clipboard notifications. `class_name.as_ptr()` points to a valid
-    // null-terminated UTF-16 string registered above via RegisterClassW.
-    // `instance` is the valid module handle from GetModuleHandleW. The returned
-    // HWND is checked for null (failure) before use.
-    let hwnd = unsafe {
-        CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            class_name.as_ptr(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        )
-    };
-
-    if hwnd.is_null() {
-        tracing::error!("Failed to create clipboard monitor window");
-        return;
-    }
-
-    // SAFETY: AddClipboardFormatListener registers `hwnd` to receive
-    // WM_CLIPBOARDUPDATE messages. `hwnd` is a valid message-only window created
-    // above. Returns 0 on failure, checked below.
-    if unsafe { AddClipboardFormatListener(hwnd) } == 0 {
-        tracing::error!("Failed to register clipboard format listener");
-        return;
-    }
-
-    CLIPBOARD_HWND.store(hwnd as _, std::sync::atomic::Ordering::Relaxed);
-
-    tracing::debug!("Windows clipboard monitor is listening for WM_CLIPBOARDUPDATE");
-
-    let mut message = MSG::default();
-    loop {
-        if CLIPBOARD_SHOULD_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
-            break;
-        }
-        // SAFETY: GetMessageW retrieves a message from the calling thread's message
-        // queue. `&mut message` is a valid pointer to a MSG struct on the stack.
-        // Passing null for hwnd means all messages for this thread are retrieved.
-        // Returns -1 on error, 0 on WM_QUIT, >0 otherwise.
-        let status = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
-        if status > 0 {
-            // SAFETY: TranslateMessage converts virtual-key messages to character
-            // messages; it is safe on any valid MSG. DispatchMessageW sends the
-            // message to the window procedure registered for the target HWND in
-            // `message`. `&message` is a valid stack pointer. Both accept any
-            // initialized MSG.
-            unsafe {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        } else if status == 0 {
-            break;
-        } else {
-            tracing::error!("Windows clipboard monitor message loop failed");
-            break;
-        }
-    }
-
-    // SAFETY: RemoveClipboardFormatListener unregisters `hwnd` from clipboard
-    // update notifications and DestroyWindow destroys the message-only window.
-    // `hwnd` is the valid window created above. The call is safe even during
-    // shutdown because the window still exists at this point.
-    unsafe {
-        let _ = RemoveClipboardFormatListener(hwnd);
-        let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
-    }
-    CLIPBOARD_HWND.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
-fn run_listener_once() {
-    std::thread::sleep(std::time::Duration::from_millis(500));
-}
-
-pub fn start_listener() {
-    CLIPBOARD_SHOULD_SHUTDOWN.store(false, std::sync::atomic::Ordering::Relaxed);
+    CLIPBOARD_SHOULD_SHUTDOWN.store(false, Ordering::Relaxed);
     let mut backoff = crate::platform::circuit_breaker::ExponentialBackoff::default();
-    while !CLIPBOARD_SHOULD_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
-        let started = std::time::Instant::now();
-        let res = crate::platform::panic::catch_worker_panic("nite-clip", || {
-            run_listener_once();
-        });
-        if CLIPBOARD_SHOULD_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
+    while !CLIPBOARD_SHOULD_SHUTDOWN.load(Ordering::Relaxed) {
+        let started = Instant::now();
+        let res = crate::platform::panic::catch_worker_panic("nite-clip", listener::run_once);
+        if CLIPBOARD_SHOULD_SHUTDOWN.load(Ordering::Relaxed) {
             break;
         }
-        if started.elapsed() > std::time::Duration::from_secs(30) {
+        if started.elapsed() > Duration::from_secs(30) {
             backoff.record_success();
         }
         if let Err(err) = res {
@@ -441,164 +255,167 @@ pub fn start_listener() {
 }
 
 pub fn stop_listener() {
-    CLIPBOARD_SHOULD_SHUTDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
-    {
-        if let Ok(mut suspended) = CLIPBOARD_SUSPENDED.lock() {
-            *suspended = false;
-        } else {
-            tracing::warn!("Clipboard suspend lock poisoned; proceeding with shutdown");
-        }
+    CLIPBOARD_SHOULD_SHUTDOWN.store(true, Ordering::Relaxed);
+    if let Ok(mut suspended) = CLIPBOARD_SUSPENDED.lock() {
+        *suspended = false;
+    } else {
+        tracing::warn!("Clipboard suspend lock poisoned; proceeding with shutdown");
     }
     CLIPBOARD_CONDVAR.notify_all();
-    #[cfg(windows)]
-    {
-        let tid = CLIPBOARD_THREAD_ID.load(std::sync::atomic::Ordering::Relaxed);
-        if tid != 0 {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
-            // SAFETY: PostThreadMessageW is safe to call with a valid thread ID and message.
-            unsafe {
-                for _ in 0..100 {
-                    if PostThreadMessageW(tid, WM_QUIT, 0, 0) != 0 {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn try_read_clipboard_text_bounded() -> Result<Option<String>, String> {
-    use std::ptr;
-
-    use windows_sys::Win32::Foundation::{GetLastError, HGLOBAL};
-    use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-        RegisterClipboardFormatW,
-    };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-
-    const CF_UNICODETEXT: u32 = 13;
-    static PASSWORD_HINT_FORMAT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-
-    fn register_optional_format(name: &str) -> u32 {
-        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: RegisterClipboardFormatW takes a pointer to a null-terminated
-        // UTF-16 string. `wide.as_ptr()` points to the Vec's backing buffer which
-        // is valid and lives for the duration of the call. The returned clipboard
-        // format identifier is valid until the process exits. Returns 0 on failure.
-        unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
-    }
-
-    // SAFETY: This entire block operates on the Win32 clipboard API. OpenClipboard
-    // with a null HWND opens the clipboard for the current process. GetClipboardData
-    // returns a handle to clipboard data owned by the system that must not be freed.
-    // GlobalLock/GlobalUnlock provide read-only access to the HGLOBAL memory. The
-    // pointer from GlobalLock is valid while the clipboard is open and the handle
-    // is not freed. Reads are bounded by GlobalSize and capped at MAX_PAYLOAD_BYTES to
-    // prevent unbounded allocation.
-    unsafe {
-        if OpenClipboard(ptr::null_mut()) == 0 {
-            let err = GetLastError();
-            return Err(format!("OpenClipboard failed with error {}", err));
-        }
-
-        let result = (|| {
-            let password_hint_format = *PASSWORD_HINT_FORMAT
-                .get_or_init(|| register_optional_format("Clipboard Viewer Ignore"));
-
-            // Password managers mark transient/sensitive clipboard payloads with this format.
-            // Drop those events before inspecting the text payload.
-            if password_hint_format != 0 && IsClipboardFormatAvailable(password_hint_format) != 0 {
-                return Ok(None);
-            }
-
-            // Missing CF_UNICODETEXT means the clipboard currently holds non-text payloads such as
-            // images or file lists, ignoring the event without allocating memory.
-            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
-                return Ok(None);
-            }
-
-            let handle = GetClipboardData(CF_UNICODETEXT) as HGLOBAL;
-            if handle.is_null() {
-                return Ok(None);
-            }
-
-            // Bound the read using clipboard metadata before locking or decoding the payload into a
-            // Rust `String`, which prevents unbounded allocations on huge clipboard contents.
-            let byte_len = GlobalSize(handle);
-            if byte_len == 0 {
-                return Ok(None);
-            }
-            if byte_len > MAX_PAYLOAD_BYTES {
-                return Ok(None);
-            }
-
-            let ptr = GlobalLock(handle) as *const u16;
-            if ptr.is_null() {
-                return Ok(None);
-            }
-
-            let code_units = (byte_len / std::mem::size_of::<u16>()).saturating_sub(1);
-            let slice = std::slice::from_raw_parts(ptr, code_units);
-            let mut text = String::from_utf16_lossy(slice);
-            let _ = GlobalUnlock(handle);
-
-            if let Some(nul) = text.find('\0') {
-                text.truncate(nul);
-            }
-
-            // Drop junk payloads made only of whitespace after the bounded allocation succeeds.
-            if text.trim().is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(text))
-            }
-        })();
-
-        let _ = CloseClipboard();
-        result
-    }
-}
-
-#[cfg(not(windows))]
-fn try_read_clipboard_text_bounded(
-    clip: &mut arboard::Clipboard,
-) -> Result<Option<String>, String> {
-    match clip.get_text() {
-        Ok(text) => {
-            if text.len() > MAX_PAYLOAD_BYTES {
-                Ok(None)
-            } else {
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(text))
-                }
-            }
-        }
-        Err(arboard::Error::ContentNotAvailable) => Ok(None),
-        #[cfg(windows)]
-        Err(arboard::Error::ContentNotReady) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    listener::on_stop();
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use nite_core::db::crud::clipboard::{ClipboardListQuery, list_clipboard_entries};
+
+    struct TestEnvGuard {
+        prev_data_dir: Option<String>,
+        _temp_dir: tempfile::TempDir,
+    }
+
+    impl TestEnvGuard {
+        fn new() -> (Self, rusqlite::Connection) {
+            crate::hook::tests::mock_keystore::use_mock_keystore();
+            let temp_dir = tempfile::tempdir().expect("temp dir");
+            let prev_data_dir = std::env::var("NITE_DATA_DIR").ok();
+            // SAFETY: Test holds TEST_LOCK while mutating NITE_DATA_DIR for DB isolation.
+            unsafe {
+                std::env::set_var("NITE_DATA_DIR", temp_dir.path());
+            }
+            let conn = nite_core::db::init::setup().expect("setup test db");
+            (
+                Self {
+                    prev_data_dir,
+                    _temp_dir: temp_dir,
+                },
+                conn,
+            )
+        }
+    }
+
+    impl Drop for TestEnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: Test holds TEST_LOCK while restoring NITE_DATA_DIR.
+            unsafe {
+                match &self.prev_data_dir {
+                    Some(v) => std::env::set_var("NITE_DATA_DIR", v),
+                    None => std::env::remove_var("NITE_DATA_DIR"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_suppress_clipboard_hash_blocks_capture() {
+        let _lock = crate::hook::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_env, conn) = TestEnvGuard::new();
+
+        suppress_clipboard_hash("secret-1");
+        assert!(is_clipboard_hash_suppressed("secret-1"));
+        assert!(!is_clipboard_hash_suppressed("unseen-hash"));
+
+        let payload = CapturedClipboardPayload::Text("suppressed secret".to_string());
+        let hash = canonical_content_hash(CoreEntryType::Text, b"suppressed secret");
+        suppress_clipboard_hash(&hash);
+
+        let recorded = record_captured_payload(&conn, payload, None, None, None);
+        assert!(recorded.is_none());
+
+        let page = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+        assert_eq!(page.total_count, 0);
+    }
+
+    #[test]
+    fn test_record_captured_payload_writes_db_updates_clip_manager_and_broadcasts() {
+        let _lock = crate::hook::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_env, conn) = TestEnvGuard::new();
+        clip_manager().clear();
+
+        let mut rx = clipboard_event_sender().subscribe();
+        let notify = tokio::sync::Notify::new();
+
+        let summary = record_captured_payload(
+            &conn,
+            CapturedClipboardPayload::Html {
+                html: "<b>bold</b>".to_string(),
+                plain_text: None,
+            },
+            Some("code.exe".to_string()),
+            Some("main.rs".to_string()),
+            Some(&notify),
+        )
+        .expect("should record HTML payload");
+
+        assert_eq!(summary.entry_type, CoreEntryType::Html);
+        assert_eq!(summary.preview_text, "bold");
+        assert_eq!(clip_manager().get(0), Some("bold".to_string()));
+
+        let page = list_clipboard_entries(&conn, &ClipboardListQuery::default()).unwrap();
+        assert_eq!(page.total_count, 1);
+
+        let added_event = rx.try_recv().expect("should broadcast Added event");
+        assert_eq!(added_event.event_type, ClipboardEventType::Added as i32);
+        let proto_entry = added_event.entry.expect("event should carry summary");
+        assert_eq!(proto_entry.id, summary.id);
+        assert_eq!(proto_entry.entry_type, ProtoEntryType::Html as i32);
+        assert_eq!(proto_entry.preview_text, "bold");
+        assert_eq!(proto_entry.source_app, "code.exe");
+        assert_eq!(proto_entry.source_window_title, "main.rs");
+
+        // Re-capturing identical HTML deduplicates and emits Updated
+        let updated = record_captured_payload(
+            &conn,
+            CapturedClipboardPayload::Html {
+                html: "<b>bold</b>".to_string(),
+                plain_text: None,
+            },
+            Some("code.exe".to_string()),
+            Some("main.rs".to_string()),
+            None,
+        )
+        .expect("should deduplicate HTML payload");
+        assert_eq!(updated.id, summary.id);
+        assert_eq!(updated.copy_count, 2);
+        let updated_event = rx.try_recv().expect("should broadcast Updated event");
+        assert_eq!(updated_event.event_type, ClipboardEventType::Updated as i32);
+
+        // Also verify image payload persistence & proto dimensions
+        let png_bytes = crate::platform::encode_rgba_to_png(1, 1, &[255, 0, 0, 255]).unwrap();
+        let img_summary = record_captured_payload(
+            &conn,
+            CapturedClipboardPayload::Image {
+                png_bytes,
+                width: 1,
+                height: 1,
+            },
+            Some("mspaint.exe".to_string()),
+            None,
+            None,
+        )
+        .expect("should record image payload");
+        assert_eq!(img_summary.entry_type, CoreEntryType::Image);
+        assert_eq!(img_summary.image_width, Some(1));
+        assert_eq!(img_summary.image_height, Some(1));
+        let img_event = rx.try_recv().expect("should broadcast Image Added event");
+        let img_proto = img_event.entry.expect("image event entry");
+        assert_eq!(img_proto.entry_type, ProtoEntryType::Image as i32);
+        assert_eq!(img_proto.image_width, 1);
+        assert_eq!(img_proto.image_height, 1);
+
+        clip_manager().clear();
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn linux_bounded_reader_handles_init_failure() {
-        let clip = arboard::Clipboard::new();
-        match clip {
-            Ok(mut c) => {
-                let _ = super::try_read_clipboard_text_bounded(&mut c);
-            }
-            Err(_) => {
-                // Expected on headless environments without a display server
-            }
-        }
+        let _ = crate::platform::linux::with_clipboard(
+            crate::platform::linux::try_read_clipboard_payload_bounded,
+        );
     }
 }

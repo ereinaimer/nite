@@ -17,7 +17,200 @@ pub mod spinner_renderer;
 #[cfg(not(target_os = "linux"))]
 pub mod rdev_injector;
 
+#[cfg(all(not(windows), test))]
+#[path = "windows/clipboard_parse.rs"]
+mod windows_clipboard_parse_tests;
+
 pub use nite_core::keys::MouseButton;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapturedClipboardPayload {
+    Text(String),
+    Html {
+        html: String,
+        plain_text: Option<String>,
+    },
+    Image {
+        png_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
+}
+
+/// Encodes raw RGBA8 pixel bytes into a PNG byte buffer.
+pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("Image dimensions must be non-zero".to_string());
+    }
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "Image dimensions overflow".to_string())?;
+    if rgba.len() != expected_len {
+        return Err(format!(
+            "RGBA buffer length {} does not match {}x{}x4 ({})",
+            rgba.len(),
+            width,
+            height,
+            expected_len
+        ));
+    }
+    let mut out = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut out);
+    image::ImageEncoder::write_image(
+        encoder,
+        rgba,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|e| format!("Failed to encode PNG: {e}"))?;
+    Ok(out)
+}
+
+/// Normalizes encoded image bytes into bounded PNG bytes and `(width, height)`.
+pub fn image_bytes_to_png_and_dims(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    if bytes.is_empty() {
+        return Err("Image payload is empty".to_string());
+    }
+    if bytes.len() > nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES {
+        return Err("Image payload exceeds 25 MiB limit".to_string());
+    }
+    if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Png)) {
+        let dims =
+            image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png)
+                .into_dimensions()
+                .map_err(|e| format!("Failed to read PNG dimensions: {e}"))?;
+        if dims.0 > 0 && dims.1 > 0 {
+            return Ok((bytes.to_vec(), dims.0, dims.1));
+        }
+    }
+    let img =
+        image::load_from_memory(bytes).map_err(|e| format!("Failed to decode image bytes: {e}"))?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let png = encode_rgba_to_png(width, height, &rgba)?;
+    if png.len() > nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES {
+        return Err("Encoded PNG exceeds 25 MiB limit".to_string());
+    }
+    Ok((png, width, height))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_arboard_missing_format(err: &arboard::Error) -> bool {
+    matches!(
+        err,
+        arboard::Error::ContentNotAvailable
+            | arboard::Error::ConversionFailure
+            | arboard::Error::ClipboardNotSupported
+    )
+}
+
+#[cfg(not(windows))]
+pub(crate) fn read_arboard_file_list(
+    clip: &mut arboard::Clipboard,
+) -> Result<Option<CapturedClipboardPayload>, String> {
+    use nite_core::db::crud::clipboard::MAX_TEXT_PAYLOAD_BYTES;
+    match clip.get().file_list() {
+        Ok(paths) => {
+            let joined = paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !joined.trim().is_empty() && joined.len() <= MAX_TEXT_PAYLOAD_BYTES {
+                Ok(Some(CapturedClipboardPayload::Text(joined)))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(ref e) if is_arboard_missing_format(e) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn read_arboard_image(
+    clip: &mut arboard::Clipboard,
+) -> Result<Option<CapturedClipboardPayload>, String> {
+    use nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES;
+    match clip.get().image() {
+        Ok(img) => {
+            let Some(width) = u32::try_from(img.width).ok().filter(|&w| w > 0) else {
+                return Ok(None);
+            };
+            let Some(height) = u32::try_from(img.height).ok().filter(|&h| h > 0) else {
+                return Ok(None);
+            };
+            let Some(rgba_len) = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|px| px.checked_mul(4))
+            else {
+                return Ok(None);
+            };
+            if rgba_len > MAX_IMAGE_PAYLOAD_BYTES {
+                return Ok(None);
+            }
+            let Ok(png_bytes) = encode_rgba_to_png(width, height, &img.bytes) else {
+                return Ok(None);
+            };
+            if png_bytes.len() > MAX_IMAGE_PAYLOAD_BYTES {
+                return Ok(None);
+            }
+            Ok(Some(CapturedClipboardPayload::Image {
+                png_bytes,
+                width,
+                height,
+            }))
+        }
+        Err(ref e) if is_arboard_missing_format(e) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn read_arboard_html_parts(
+    clip: &mut arboard::Clipboard,
+    html_override: Option<String>,
+) -> Result<Option<CapturedClipboardPayload>, String> {
+    use nite_core::db::crud::clipboard::MAX_TEXT_PAYLOAD_BYTES;
+    let html = match html_override {
+        Some(h) => h,
+        None => match clip.get().html() {
+            Ok(h) => h,
+            Err(ref e) if is_arboard_missing_format(e) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        },
+    };
+    if html.trim().is_empty() || html.len() > MAX_TEXT_PAYLOAD_BYTES {
+        return Ok(None);
+    }
+    let plain_text = clip
+        .get()
+        .text()
+        .ok()
+        .filter(|t| !t.trim().is_empty() && t.len() <= MAX_TEXT_PAYLOAD_BYTES);
+    Ok(Some(CapturedClipboardPayload::Html { html, plain_text }))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn read_arboard_text(
+    clip: &mut arboard::Clipboard,
+) -> Result<Option<CapturedClipboardPayload>, String> {
+    use nite_core::db::crud::clipboard::MAX_TEXT_PAYLOAD_BYTES;
+    match clip.get().text() {
+        Ok(text) => {
+            if !text.trim().is_empty() && text.len() <= MAX_TEXT_PAYLOAD_BYTES {
+                Ok(Some(CapturedClipboardPayload::Text(text)))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(ref e) if is_arboard_missing_format(e) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
 
 /// True only when the user explicitly opts into host-affecting tests.
 /// Default test runs must never touch keyboard, clipboard, windows,
@@ -33,6 +226,7 @@ pub trait ClipboardManager {
     fn get_text(&mut self) -> Result<String, String>;
     fn set_text(&mut self, text: &str) -> Result<(), String>;
     fn set_image_file(&mut self, path: &std::path::Path) -> Result<(), String>;
+    fn set_image_bytes(&mut self, png_bytes: &[u8]) -> Result<(), String>;
     fn set_html(&mut self, html: &str, plaintext: &str) -> Result<(), String>;
 }
 
@@ -118,6 +312,11 @@ impl ClipboardManager for FakeClipboard {
 
     fn set_image_file(&mut self, _path: &std::path::Path) -> Result<(), String> {
         self.record_op("set_image");
+        Ok(())
+    }
+
+    fn set_image_bytes(&mut self, _png_bytes: &[u8]) -> Result<(), String> {
+        self.record_op("set_image_bytes");
         Ok(())
     }
 

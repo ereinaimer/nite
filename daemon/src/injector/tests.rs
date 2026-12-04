@@ -72,6 +72,11 @@ impl crate::platform::ClipboardManager for MockClipboard {
         Ok(())
     }
 
+    fn set_image_bytes(&mut self, _png_bytes: &[u8]) -> Result<(), String> {
+        self.ops.push("set_image_bytes");
+        Ok(())
+    }
+
     fn set_html(&mut self, _html: &str, plaintext: &str) -> Result<(), String> {
         self.ops.push("set_html");
         self.text = plaintext.to_string();
@@ -351,6 +356,11 @@ impl crate::platform::ClipboardManager for MockSlowClipboard {
 
     fn set_image_file(&mut self, _path: &std::path::Path) -> Result<(), String> {
         self.ops.push("set_image");
+        Ok(())
+    }
+
+    fn set_image_bytes(&mut self, _png_bytes: &[u8]) -> Result<(), String> {
+        self.ops.push("set_image_bytes");
         Ok(())
     }
 
@@ -1228,6 +1238,15 @@ impl crate::platform::ClipboardManager for SharedMockClipboard {
             .expect("mock lock")
             .ops
             .push("set_image".to_string());
+        Ok(())
+    }
+
+    fn set_image_bytes(&mut self, _png_bytes: &[u8]) -> Result<(), String> {
+        self.state
+            .lock()
+            .expect("mock lock")
+            .ops
+            .push("set_image_bytes".to_string());
         Ok(())
     }
 

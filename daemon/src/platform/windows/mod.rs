@@ -1,5 +1,6 @@
 pub mod active_window;
 pub mod clipboard;
+pub mod clipboard_parse;
 pub mod fullscreen;
 pub mod pipe_security;
 pub mod power;
@@ -27,6 +28,10 @@ impl crate::platform::ClipboardManager for WindowsClipboard {
 
     fn set_image_file(&mut self, path: &std::path::Path) -> Result<(), String> {
         clipboard::set_image_file_exclude_from_history(path)
+    }
+
+    fn set_image_bytes(&mut self, png_bytes: &[u8]) -> Result<(), String> {
+        clipboard::set_image_bytes_exclude_from_history(png_bytes)
     }
 
     fn set_html(&mut self, html: &str, plaintext: &str) -> Result<(), String> {

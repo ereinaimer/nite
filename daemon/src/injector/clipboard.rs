@@ -80,7 +80,11 @@ impl ClipboardManager for Clipboard {
     fn set_image_file(&mut self, path: &std::path::Path) -> Result<(), String> {
         let bytes = std::fs::read(path)
             .map_err(|e| format!("Failed to read image file for arboard: {}", e))?;
-        let img = image::load_from_memory(&bytes)
+        self.set_image_bytes(&bytes)
+    }
+
+    fn set_image_bytes(&mut self, png_bytes: &[u8]) -> Result<(), String> {
+        let img = image::load_from_memory(png_bytes)
             .map_err(|e| format!("Failed to decode image for arboard: {}", e))?;
         let rgba = img.to_rgba8();
         let (width, height) = rgba.dimensions();

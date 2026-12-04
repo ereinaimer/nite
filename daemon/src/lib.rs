@@ -134,6 +134,12 @@ pub fn start() -> nite_core::error::Result<()> {
     // (was: a prune on every db::init::setup() call). Steady-state pruning
     // is handled by the hourly maintenance tick below.
     let _ = nite_core::db::crud::stats::prune_expired_activity_events(&conn, 30);
+    let _ = nite_core::db::crud::clipboard::purge_deleted_clipboard_tombstones(&conn, 30 * 86400);
+    if let Err(err) =
+        nite_core::engine::variables::system::clipboard::clip_manager().hydrate_from_db(&conn)
+    {
+        warn!(%err, "Failed to hydrate clip_manager from clipboard history");
+    }
 
     // Hydrate QuotaGuard with tier status and stored weekly quota from SQLite
     let tier = nite_core::db::crud::tier::get_user_tier(&conn);
@@ -427,12 +433,14 @@ pub fn start() -> nite_core::error::Result<()> {
         })?;
 
     // 6b. Start clipboard history listener
+    let sync_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+    let sync_notify_for_clip = sync_notify.clone();
     let clipboard_thread = std::thread::Builder::new()
         .name("nite-clip".to_string())
-        .spawn(|| {
-            let _ = crate::platform::panic::catch_worker_panic("nite-clip", || {
+        .spawn(move || {
+            let _ = crate::platform::panic::catch_worker_panic("nite-clip", move || {
                 info!("Starting clipboard history listener...");
-                services::clipboard_history::start_listener();
+                services::clipboard_history::start_listener(Some(sync_notify_for_clip));
             });
         })?;
 
@@ -478,7 +486,6 @@ pub fn start() -> nite_core::error::Result<()> {
         })?;
 
     // 8. Background Cloud Two-Way Sync Worker (event-driven sync with Realtime listener)
-    let sync_notify = std::sync::Arc::new(tokio::sync::Notify::new());
     let _sync_thread = SyncWorker::spawn_event_driven(
         crate::services::sync_worker::pooled_conn_provider(),
         sync_notify.clone(),
@@ -525,6 +532,10 @@ pub fn start() -> nite_core::error::Result<()> {
                 }
                 if let Ok(conn) = nite_core::db::get_conn() {
                     let _ = nite_core::db::crud::stats::prune_expired_activity_events(&conn, 30);
+                    let _ = nite_core::db::crud::clipboard::purge_deleted_clipboard_tombstones(
+                        &conn,
+                        30 * 86400,
+                    );
                 }
             }
         });

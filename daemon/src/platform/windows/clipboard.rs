@@ -2,12 +2,14 @@
 //!
 //! See [Cloud Clipboard and Clipboard History Formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats).
 
+use std::borrow::Cow;
 use std::mem;
 use std::ptr;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
+use nite_core::db::crud::clipboard::{MAX_IMAGE_PAYLOAD_BYTES, MAX_TEXT_PAYLOAD_BYTES};
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HGLOBAL};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
@@ -16,10 +18,17 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+
+use super::clipboard_parse;
+use crate::platform::CapturedClipboardPayload;
+
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Standard `CF_UNICODETEXT` — full Unicode including emoji and non-Latin scripts.
 const CF_UNICODETEXT: u32 = 13;
+const CF_DIB: u32 = 8;
+const CF_HDROP: u32 = 15;
+const CF_DIBV5: u32 = 17;
 
 fn register_format(name: &str) -> Result<u32, String> {
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -289,6 +298,12 @@ fn format_png() -> Result<u32, String> {
     F.get_or_init(|| register_format("PNG")).clone()
 }
 
+fn format_clipboard_ignore() -> Result<u32, String> {
+    static F: OnceLock<Result<u32, String>> = OnceLock::new();
+    F.get_or_init(|| register_format("Clipboard Viewer Ignore"))
+        .clone()
+}
+
 fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
     if format == 0 {
         return Err("clipboard format id is zero".to_string());
@@ -372,29 +387,77 @@ fn create_dib_payload(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     payload
 }
 
-pub fn set_image_file_exclude_from_history(path: &std::path::Path) -> Result<(), String> {
+fn write_image_clipboard_exclude_from_history(
+    dib_payload: &[u8],
+    png_payload: Option<&[u8]>,
+    hdrop_payload: Option<&[u8]>,
+) -> Result<(), String> {
     let cf_exclude = format_exclude_monitor()?;
     let cf_history = format_can_include_history()?;
     let cf_cloud = format_can_upload_cloud()?;
+    let cf_png = if png_payload.is_some() {
+        Some(format_png()?)
+    } else {
+        None
+    };
 
+    open_clipboard_with_retry(5, Duration::from_millis(20))?;
+    // SAFETY: Clipboard write within OpenClipboard/CloseClipboard bracket.
+    // EmptyClipboard() clears clipboard. Exclude flags, optional CF_HDROP, optional
+    // PNG bytes, and standard CF_DIB bytes are written. CloseClipboard releases ownership.
+    unsafe {
+        let result = (|| {
+            if EmptyClipboard() == 0 {
+                return Err(format!("EmptyClipboard failed: {}", GetLastError()));
+            }
+            set_clipboard_dword(cf_exclude, 1)?;
+            set_clipboard_dword(cf_history, 0)?;
+            set_clipboard_dword(cf_cloud, 0)?;
+
+            if let Some(hdrop) = hdrop_payload {
+                set_clipboard_bytes(CF_HDROP, hdrop)?;
+            }
+            if let (Some(cf_png_id), Some(png_bytes)) = (cf_png, png_payload) {
+                set_clipboard_bytes(cf_png_id, png_bytes)?;
+            }
+            set_clipboard_bytes(CF_DIB, dib_payload)?;
+
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+/// Replaces clipboard contents with PNG and DIB image data, excluding the write from history.
+pub fn set_image_bytes_exclude_from_history(png_bytes: &[u8]) -> Result<(), String> {
+    let img =
+        image::load_from_memory(png_bytes).map_err(|e| format!("Failed to decode image: {}", e))?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let dib_payload = create_dib_payload(&rgba, width, height);
+
+    let png_for_clipboard: Cow<'_, [u8]> =
+        if matches!(image::guess_format(png_bytes), Ok(image::ImageFormat::Png)) {
+            Cow::Borrowed(png_bytes)
+        } else {
+            Cow::Owned(crate::platform::encode_rgba_to_png(width, height, &rgba)?)
+        };
+
+    write_image_clipboard_exclude_from_history(&dib_payload, Some(&png_for_clipboard), None)
+}
+
+pub fn set_image_file_exclude_from_history(path: &std::path::Path) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Failed to read image file: {}", e))?;
     let path_str = path.to_string_lossy();
-
-    // Check if it's a PNG
     let is_png = path_str.ends_with(".png");
 
-    // Decode to RGBA first for the fallback DIB format
     let img =
         image::load_from_memory(&bytes).map_err(|e| format!("Failed to decode image: {}", e))?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
-
-    // Create DIB payload (standard device-independent bitmap)
     let dib_payload = create_dib_payload(&rgba, width, height);
-    const CF_DIB: u32 = 8;
-    const CF_HDROP: u32 = 15;
 
-    // Create DROPFILES payload for CF_HDROP
     let mut path_buffer = Vec::new();
     let wide: Vec<u16> = path_str.encode_utf16().collect();
     path_buffer.extend_from_slice(&wide);
@@ -414,12 +477,15 @@ pub fn set_image_file_exclude_from_history(path: &std::path::Path) -> Result<(),
         fNC: 0,
         fWide: 1, // UTF-16
     };
+    // SAFETY: `dropfiles` is a stack-local POD DROPFILES struct with no padding invariants
+    // violated when read as a byte slice of size `dropfiles_size`.
     let dropfiles_bytes: &[u8] = unsafe {
         std::slice::from_raw_parts(&dropfiles as *const DROPFILES as *const u8, dropfiles_size)
     };
     hdrop_payload.extend_from_slice(dropfiles_bytes);
 
-    // Append wide path bytes
+    // SAFETY: `path_buffer` is a valid Vec<u16>; reinterpreting its initialized elements as
+    // `path_buffer.len() * size_of::<u16>()` bytes is valid and aligned for `u8`.
     let path_bytes: &[u8] = unsafe {
         std::slice::from_raw_parts(
             path_buffer.as_ptr() as *const u8,
@@ -428,33 +494,190 @@ pub fn set_image_file_exclude_from_history(path: &std::path::Path) -> Result<(),
     };
     hdrop_payload.extend_from_slice(path_bytes);
 
-    open_clipboard_with_retry(5, Duration::from_millis(20))?;
-    // SAFETY: Clipboard write within OpenClipboard/CloseClipboard bracket.
-    // EmptyClipboard() clears clipboard. Exclude flags, CF_HDROP, raw PNG bytes,
-    // and standard CF_DIB bytes are written. CloseClipboard releases ownership.
+    write_image_clipboard_exclude_from_history(
+        &dib_payload,
+        is_png.then_some(bytes.as_slice()),
+        Some(&hdrop_payload),
+    )
+}
+
+/// Reads bounded raw clipboard bytes for `format`.
+// SAFETY: Caller must hold an open Win32 clipboard lock on the current thread via OpenClipboard.
+unsafe fn read_clipboard_bytes_locked(format: u32, max_bytes: usize) -> Option<Vec<u8>> {
+    // SAFETY: Caller guarantees the Win32 clipboard is currently open on this thread.
+    // GetClipboardData returns a system-owned handle valid until CloseClipboard; GlobalLock
+    // pins it while we copy at most `max_bytes` bytes before calling GlobalUnlock.
     unsafe {
+        if format == 0 || IsClipboardFormatAvailable(format) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(format) as HGLOBAL;
+        if handle.is_null() {
+            return None;
+        }
+        let byte_len = GlobalSize(handle);
+        if byte_len == 0 || byte_len > max_bytes {
+            return None;
+        }
+        let locked = GlobalLock(handle) as *const u8;
+        if locked.is_null() {
+            return None;
+        }
+        let out = std::slice::from_raw_parts(locked, byte_len).to_vec();
+        let _ = GlobalUnlock(handle);
+        Some(out)
+    }
+}
+
+/// Reads bounded UTF-16LE clipboard text (`CF_UNICODETEXT`).
+// SAFETY: Caller must hold an open Win32 clipboard lock on the current thread via OpenClipboard.
+unsafe fn read_clipboard_unicode_text_locked() -> Option<String> {
+    let max_utf16_bytes = MAX_TEXT_PAYLOAD_BYTES.saturating_mul(2).saturating_add(2);
+    // SAFETY: Caller guarantees the Win32 clipboard is open on this thread.
+    // GlobalLock returns a heap-aligned pointer of `byte_len` bytes; dividing by 2
+    // prevents out-of-bounds u16 reads, and GlobalUnlock balances GlobalLock.
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT) as HGLOBAL;
+        if handle.is_null() {
+            return None;
+        }
+        let byte_len = GlobalSize(handle);
+        if byte_len == 0 || byte_len > max_utf16_bytes {
+            return None;
+        }
+        let locked = GlobalLock(handle) as *const u16;
+        if locked.is_null() {
+            return None;
+        }
+        let code_units = byte_len / mem::size_of::<u16>();
+        let mut text = String::from_utf16_lossy(std::slice::from_raw_parts(locked, code_units));
+        let _ = GlobalUnlock(handle);
+
+        if let Some(nul) = text.find('\0') {
+            text.truncate(nul);
+        }
+        if text.trim().is_empty() || text.len() > MAX_TEXT_PAYLOAD_BYTES {
+            None
+        } else {
+            Some(text)
+        }
+    }
+}
+
+/// Checks if the open clipboard carries any exclusion marker or `CanIncludeInClipboardHistory == 0`.
+// SAFETY: Caller must hold an open Win32 clipboard lock on the current thread via OpenClipboard.
+unsafe fn is_clipboard_excluded_locked(
+    cf_ignore: u32,
+    cf_exclude: u32,
+    cf_can_include: u32,
+) -> bool {
+    // SAFETY: Caller guarantees the Win32 clipboard is open on this thread.
+    // `CanIncludeInClipboardHistory` is read via `ptr::read_unaligned` after verifying
+    // `GlobalSize >= size_of::<u32>()`, and GlobalUnlock balances GlobalLock.
+    unsafe {
+        if cf_ignore != 0 && IsClipboardFormatAvailable(cf_ignore) != 0 {
+            return true;
+        }
+        if cf_exclude != 0 && IsClipboardFormatAvailable(cf_exclude) != 0 {
+            return true;
+        }
+        if cf_can_include != 0 && IsClipboardFormatAvailable(cf_can_include) != 0 {
+            let handle = GetClipboardData(cf_can_include) as HGLOBAL;
+            if !handle.is_null() && GlobalSize(handle) >= mem::size_of::<u32>() {
+                let locked = GlobalLock(handle) as *const u32;
+                if !locked.is_null() {
+                    let val = ptr::read_unaligned(locked);
+                    let _ = GlobalUnlock(handle);
+                    if val == 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Reads the current Windows clipboard payload in priority order (`CF_HDROP`, `PNG`/`CF_DIBV5`/`CF_DIB`,
+/// `HTML Format`, `CF_UNICODETEXT`), respecting exclusion hints and payload size caps.
+pub fn try_read_clipboard_payload_bounded() -> Result<Option<CapturedClipboardPayload>, String> {
+    let cf_ignore = format_clipboard_ignore().unwrap_or(0);
+    let cf_exclude = format_exclude_monitor().unwrap_or(0);
+    let cf_can_include = format_can_include_history().unwrap_or(0);
+    let cf_png = format_png().unwrap_or(0);
+    let cf_html = format_html().unwrap_or(0);
+
+    // SAFETY: OpenClipboard(null) acquires clipboard access for this thread and is always
+    // paired with CloseClipboard() below. All clipboard reads check IsClipboardFormatAvailable,
+    // GlobalSize caps, and null handles/pointers before creating slices.
+    unsafe {
+        if OpenClipboard(ptr::null_mut()) == 0 {
+            let err = GetLastError();
+            return Err(format!("OpenClipboard failed with error {}", err));
+        }
+
         let result = (|| {
-            if EmptyClipboard() == 0 {
-                return Err(format!("EmptyClipboard failed: {}", GetLastError()));
-            }
-            set_clipboard_dword(cf_exclude, 1)?;
-            set_clipboard_dword(cf_history, 0)?;
-            set_clipboard_dword(cf_cloud, 0)?;
-
-            // 1. Write CF_HDROP (file path drop)
-            set_clipboard_bytes(CF_HDROP, &hdrop_payload)?;
-
-            // 2. If it's a PNG, write the high-fidelity PNG format
-            if is_png {
-                let cf_png = format_png()?;
-                set_clipboard_bytes(cf_png, &bytes)?;
+            if is_clipboard_excluded_locked(cf_ignore, cf_exclude, cf_can_include) {
+                return Ok(None);
             }
 
-            // 3. Write standard CF_DIB format
-            set_clipboard_bytes(CF_DIB, &dib_payload)?;
+            if let Some(hdrop_bytes) =
+                read_clipboard_bytes_locked(CF_HDROP, MAX_TEXT_PAYLOAD_BYTES.saturating_mul(2))
+                && let Some(paths) = clipboard_parse::parse_hdrop_payload(&hdrop_bytes)
+                && paths.len() <= MAX_TEXT_PAYLOAD_BYTES
+            {
+                return Ok(Some(CapturedClipboardPayload::Text(paths)));
+            }
 
-            Ok(())
+            if cf_png != 0
+                && let Some(raw_png) = read_clipboard_bytes_locked(cf_png, MAX_IMAGE_PAYLOAD_BYTES)
+                && let Ok((png_bytes, width, height)) =
+                    crate::platform::image_bytes_to_png_and_dims(&raw_png)
+            {
+                return Ok(Some(CapturedClipboardPayload::Image {
+                    png_bytes,
+                    width,
+                    height,
+                }));
+            }
+
+            let dib_cap = MAX_IMAGE_PAYLOAD_BYTES.saturating_add(1024);
+            for dib_fmt in [CF_DIBV5, CF_DIB] {
+                if let Some(dib_bytes) = read_clipboard_bytes_locked(dib_fmt, dib_cap)
+                    && let Some((png_bytes, width, height)) =
+                        clipboard_parse::dib_to_png(&dib_bytes)
+                {
+                    return Ok(Some(CapturedClipboardPayload::Image {
+                        png_bytes,
+                        width,
+                        height,
+                    }));
+                }
+            }
+
+            if cf_html != 0
+                && let Some(raw_html) = read_clipboard_bytes_locked(
+                    cf_html,
+                    MAX_TEXT_PAYLOAD_BYTES.saturating_add(4096),
+                )
+                && let Some(html) = clipboard_parse::parse_windows_html_clipboard(&raw_html)
+                && !html.trim().is_empty()
+                && html.len() <= MAX_TEXT_PAYLOAD_BYTES
+            {
+                let plain_text = read_clipboard_unicode_text_locked();
+                return Ok(Some(CapturedClipboardPayload::Html { html, plain_text }));
+            }
+
+            if let Some(text) = read_clipboard_unicode_text_locked() {
+                return Ok(Some(CapturedClipboardPayload::Text(text)));
+            }
+
+            Ok(None)
         })();
+
         let _ = CloseClipboard();
         result
     }
