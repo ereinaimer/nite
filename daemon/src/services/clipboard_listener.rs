@@ -75,6 +75,7 @@ fn wait_while_capture_idle() {
     let observed = nite_core::settings::settings_version();
     for _ in 0..8 {
         if CLIPBOARD_SHOULD_SHUTDOWN.load(Ordering::Relaxed)
+            || !IS_INJECTING.load(Ordering::Relaxed)
             || nite_core::settings::settings_version() != observed
         {
             break;
@@ -158,7 +159,6 @@ pub(super) fn run_once() {
     const POLL_INTERVAL: Duration = Duration::from_millis(200);
     let mut clip_opt: Option<arboard::Clipboard> = None;
     let mut last_change_count = NSPasteboard::generalPasteboard().changeCount();
-    CLIPBOARD_SHOULD_SHUTDOWN.store(false, Ordering::Relaxed);
 
     loop {
         if CLIPBOARD_SHOULD_SHUTDOWN.load(Ordering::Relaxed) || !wait_while_suspended() {
@@ -230,8 +230,8 @@ pub(super) fn run_once() {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-        RegisterClassW, TranslateMessage, WM_DESTROY, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        HWND_MESSAGE, MSG, RegisterClassW, TranslateMessage, WM_DESTROY, WNDCLASSW,
     };
 
     const WM_CLIPBOARDUPDATE: u32 = 0x031D;
@@ -348,6 +348,11 @@ pub(super) fn run_once() {
     // SAFETY: AddClipboardFormatListener registers the valid message-only `hwnd`.
     if unsafe { AddClipboardFormatListener(hwnd) } == 0 {
         tracing::error!("Failed to register clipboard format listener");
+        // SAFETY: `hwnd` was created by CreateWindowExW on this thread and has not
+        // been destroyed yet; DestroyWindow releases it before returning early.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
         return;
     }
 
@@ -378,7 +383,7 @@ pub(super) fn run_once() {
     // SAFETY: Unregister clipboard listener and destroy the message-only `hwnd` before exit.
     unsafe {
         let _ = RemoveClipboardFormatListener(hwnd);
-        let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+        let _ = DestroyWindow(hwnd);
     }
     CLIPBOARD_HWND.store(std::ptr::null_mut(), Ordering::Relaxed);
 }

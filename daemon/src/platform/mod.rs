@@ -23,6 +23,11 @@ mod windows_clipboard_parse_tests;
 
 pub use nite_core::keys::MouseButton;
 
+/// Upper bound on decoded raw RGBA8 pixel buffers (100 MiB, covering 4K/5K/6K screenshots)
+/// before PNG compression; encoded PNG payloads remain capped at `MAX_IMAGE_PAYLOAD_BYTES` (25 MiB).
+pub const MAX_DECODED_RGBA_BYTES: usize =
+    nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES * 4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CapturedClipboardPayload {
     Text(String),
@@ -130,40 +135,46 @@ pub(crate) fn read_arboard_file_list(
     }
 }
 
+/// Encodes raw `width x height` RGBA8 bytes into a bounded [`CapturedClipboardPayload::Image`].
+///
+/// Rejects zero dimensions, integer overflow, decoded RGBA buffers exceeding
+/// [`MAX_DECODED_RGBA_BYTES`], and encoded PNG outputs exceeding
+/// [`nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES`].
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn encode_bounded_rgba_payload(
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+) -> Option<CapturedClipboardPayload> {
+    use nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES;
+
+    let width = u32::try_from(width).ok().filter(|&w| w > 0)?;
+    let height = u32::try_from(height).ok().filter(|&h| h > 0)?;
+    let rgba_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))?;
+    if rgba_len > MAX_DECODED_RGBA_BYTES {
+        return None;
+    }
+    let png_bytes = encode_rgba_to_png(width, height, rgba).ok()?;
+    if png_bytes.len() > MAX_IMAGE_PAYLOAD_BYTES {
+        return None;
+    }
+    Some(CapturedClipboardPayload::Image {
+        png_bytes,
+        width,
+        height,
+    })
+}
+
 #[cfg(not(windows))]
 pub(crate) fn read_arboard_image(
     clip: &mut arboard::Clipboard,
 ) -> Result<Option<CapturedClipboardPayload>, String> {
-    use nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES;
     match clip.get().image() {
-        Ok(img) => {
-            let Some(width) = u32::try_from(img.width).ok().filter(|&w| w > 0) else {
-                return Ok(None);
-            };
-            let Some(height) = u32::try_from(img.height).ok().filter(|&h| h > 0) else {
-                return Ok(None);
-            };
-            let Some(rgba_len) = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|px| px.checked_mul(4))
-            else {
-                return Ok(None);
-            };
-            if rgba_len > MAX_IMAGE_PAYLOAD_BYTES {
-                return Ok(None);
-            }
-            let Ok(png_bytes) = encode_rgba_to_png(width, height, &img.bytes) else {
-                return Ok(None);
-            };
-            if png_bytes.len() > MAX_IMAGE_PAYLOAD_BYTES {
-                return Ok(None);
-            }
-            Ok(Some(CapturedClipboardPayload::Image {
-                png_bytes,
-                width,
-                height,
-            }))
-        }
+        Ok(img) => Ok(encode_bounded_rgba_payload(
+            img.width, img.height, &img.bytes,
+        )),
         Err(ref e) if is_arboard_missing_format(e) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
@@ -672,5 +683,36 @@ mod tests {
         let first = get_active_window_label();
         let second = get_active_window_label();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn test_clipboard_rgba_4k_above_25mib_and_bounded_cap() {
+        use nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES;
+
+        assert_eq!(MAX_DECODED_RGBA_BYTES, MAX_IMAGE_PAYLOAD_BYTES * 4);
+
+        // 4K 3840x2160 RGBA = 33,177,600 bytes (> 25 MiB raw, < 100 MiB MAX_DECODED_RGBA_BYTES)
+        let rgba_4k = vec![0x7Fu8; 3840 * 2160 * 4];
+        let encoded = encode_rgba_to_png(3840, 2160, &rgba_4k).expect("4K encode_rgba_to_png");
+        assert!(encoded.len() <= MAX_IMAGE_PAYLOAD_BYTES);
+
+        let payload = encode_bounded_rgba_payload(3840, 2160, &rgba_4k)
+            .expect("4K RGBA (>6.55 MP / >25 MiB raw) must succeed when PNG fits under 25 MiB");
+        match payload {
+            CapturedClipboardPayload::Image {
+                png_bytes,
+                width,
+                height,
+            } => {
+                assert_eq!((width, height), (3840, 2160));
+                assert!(png_bytes.len() <= MAX_IMAGE_PAYLOAD_BYTES);
+            }
+            other => panic!("expected image payload, got {other:?}"),
+        }
+
+        // >100 MiB RGBA (e.g. 6000x4500 = 108,000,000 bytes) must be rejected before encoding.
+        assert_eq!(encode_bounded_rgba_payload(6000, 4500, &[]), None);
+        assert_eq!(encode_bounded_rgba_payload(0, 10, &[]), None);
+        assert_eq!(encode_bounded_rgba_payload(usize::MAX, 2, &[]), None);
     }
 }

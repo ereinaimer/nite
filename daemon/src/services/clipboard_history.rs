@@ -412,8 +412,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
     #[cfg(target_os = "linux")]
     fn linux_bounded_reader_handles_init_failure() {
+        if !crate::platform::host_tests_allowed() {
+            return;
+        }
         let _ = crate::platform::linux::with_clipboard(
             crate::platform::linux::try_read_clipboard_payload_bounded,
         );

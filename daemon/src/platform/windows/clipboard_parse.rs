@@ -1,3 +1,4 @@
+use crate::platform::MAX_DECODED_RGBA_BYTES;
 use nite_core::db::crud::clipboard::MAX_IMAGE_PAYLOAD_BYTES;
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -146,7 +147,7 @@ pub fn dib_to_png(dib_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 
     let pixel_count = (width as usize).checked_mul(height as usize)?;
     let rgba_len = pixel_count.checked_mul(4)?;
-    if rgba_len > MAX_IMAGE_PAYLOAD_BYTES {
+    if rgba_len > MAX_DECODED_RGBA_BYTES {
         return None;
     }
 
@@ -207,6 +208,7 @@ pub fn dib_to_png(dib_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let width_usize = width as usize;
     let height_usize = height as usize;
     let mut rgba = vec![0u8; rgba_len];
+    let mut alpha_or = 0u8;
 
     for dst_y in 0..height_usize {
         let src_y = if top_down {
@@ -232,10 +234,12 @@ pub fn dib_to_png(dib_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
                 for x in 0..width_usize {
                     let s = x * 4;
                     let d = x * 4;
+                    let alpha = src_row[s + 3];
+                    alpha_or |= alpha;
                     dst_row[d] = src_row[s + 2];
                     dst_row[d + 1] = src_row[s + 1];
                     dst_row[d + 2] = src_row[s];
-                    dst_row[d + 3] = src_row[s + 3];
+                    dst_row[d + 3] = alpha;
                 }
             }
             (BI_BITFIELDS, 32) => {
@@ -259,6 +263,12 @@ pub fn dib_to_png(dib_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
                 }
             }
             _ => return None,
+        }
+    }
+
+    if bi_compression == BI_RGB && bi_bit_count == 32 && alpha_or == 0 {
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px[3] = 0xFF;
         }
     }
 
@@ -325,6 +335,8 @@ pub fn parse_hdrop_payload(bytes: &[u8]) -> Option<String> {
         Some(paths.join("\n"))
     }
 }
+
+pub use parse_hdrop_payload as parse_hdrop_paths_utf16;
 
 #[cfg(test)]
 mod tests {
@@ -493,6 +505,66 @@ mod tests {
     }
 
     #[test]
+    fn test_dib_to_png_4k_above_25mib_rgba_succeeds_under_25mib_png() {
+        // 4K 3840x2160 32bpp DIB: raw RGBA is 33,177,600 bytes (> 25 MiB), but encodes to < 25 MiB PNG.
+        let width: u32 = 3840;
+        let height: u32 = 2160;
+        let pixel_bytes = (width as usize) * (height as usize) * 4;
+        let mut dib_4k = build_dib_header(
+            40,
+            width as i32,
+            -(height as i32),
+            32,
+            0,
+            pixel_bytes as u32,
+        );
+        dib_4k.resize(40 + pixel_bytes, 0x7F);
+        // Set alpha of first pixel non-zero so we test pure size handling separately from BGRX alpha promotion.
+        dib_4k[43] = 0xFF;
+
+        let (png_bytes, out_w, out_h) = dib_to_png(&dib_4k)
+            .expect("4K DIB (>25 MiB raw RGBA) must succeed when encoded PNG fits under 25 MiB");
+        assert_eq!((out_w, out_h), (width, height));
+        assert!(png_bytes.len() <= MAX_IMAGE_PAYLOAD_BYTES);
+
+        let dims = image::ImageReader::with_format(
+            std::io::Cursor::new(&png_bytes),
+            image::ImageFormat::Png,
+        )
+        .into_dimensions()
+        .expect("valid encoded PNG");
+        assert_eq!(dims, (width, height));
+
+        // >100 MiB RGBA (e.g. 6000x4500 = 108,000,000 bytes) must be rejected before allocation.
+        let over_100mib_header = build_dib_header(40, 6000, 4500, 32, 0, 0);
+        assert_eq!(dib_to_png(&over_100mib_header), None);
+    }
+
+    #[test]
+    fn test_dib_to_png_32bpp_bgrx_all_zero_alpha_promotes_to_opaque() {
+        // Legacy BGRX 32bpp BI_RGB where every pixel has alpha == 0 must promote alpha to 0xFF.
+        let bgrx_pixels = [[10, 20, 30, 0], [40, 50, 60, 0]];
+        let dib_bgrx = build_dib_32bpp(2, -1, &bgrx_pixels);
+        let (png_bytes, w, h) = dib_to_png(&dib_bgrx).expect("bgrx dib_to_png");
+        assert_eq!((w, h), (2, 1));
+        let decoded = image::load_from_memory(&png_bytes)
+            .expect("valid png")
+            .to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [30, 20, 10, 0xFF]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [60, 50, 40, 0xFF]);
+
+        // Genuine BGRA with mixed alpha (0 and non-zero) must preserve transparency.
+        let mixed_alpha_pixels = [[10, 20, 30, 0], [40, 50, 60, 128]];
+        let dib_bgra = build_dib_32bpp(2, -1, &mixed_alpha_pixels);
+        let (png_mixed, _, _) = dib_to_png(&dib_bgra).expect("mixed alpha dib_to_png");
+        let decoded_mixed = image::load_from_memory(&png_mixed)
+            .expect("valid png")
+            .to_rgba8();
+        assert_eq!(decoded_mixed.get_pixel(0, 0).0, [30, 20, 10, 0]);
+        assert_eq!(decoded_mixed.get_pixel(1, 0).0, [60, 50, 40, 128]);
+    }
+
+    #[test]
     fn test_parse_hdrop_payload_utf16_and_ansi() {
         let mut utf16_payload = Vec::new();
         utf16_payload.extend_from_slice(&20u32.to_le_bytes()); // pFiles
@@ -503,6 +575,10 @@ mod tests {
         }
         assert_eq!(
             parse_hdrop_payload(&utf16_payload),
+            Some("C:\\one.txt\nD:\\two.png".to_string())
+        );
+        assert_eq!(
+            parse_hdrop_paths_utf16(&utf16_payload),
             Some("C:\\one.txt\nD:\\two.png".to_string())
         );
 

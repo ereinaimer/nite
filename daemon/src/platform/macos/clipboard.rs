@@ -77,10 +77,17 @@ impl ClipboardManager for MacosClipboard {
     }
 
     fn set_image_bytes(&mut self, png_bytes: &[u8]) -> Result<(), String> {
+        let png_cow: std::borrow::Cow<'_, [u8]> = if png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            std::borrow::Cow::Borrowed(png_bytes)
+        } else {
+            let (encoded, _, _) = image_bytes_to_png_and_dims(png_bytes)?;
+            std::borrow::Cow::Owned(encoded)
+        };
+
         let pb = NSPasteboard::generalPasteboard();
         pb.clearContents();
 
-        let ns_data = NSData::with_bytes(png_bytes);
+        let ns_data = NSData::with_bytes(png_cow.as_ref());
         // SAFETY: `NSPasteboardTypePNG` is an immutable AppKit extern static valid for the
         // process lifetime. `ns_data` is a valid retained `NSData`.
         let success =
@@ -96,8 +103,12 @@ impl ClipboardManager for MacosClipboard {
     fn set_image_file(&mut self, path: &std::path::Path) -> Result<(), String> {
         let bytes = std::fs::read(path).map_err(|e| format!("Failed to read image file: {}", e))?;
         let path_str = path.to_string_lossy();
+        let is_jpeg = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
 
-        if path_str.ends_with(".jpg") || path_str.ends_with(".jpeg") {
+        if is_jpeg {
             let pb = NSPasteboard::generalPasteboard();
             pb.clearContents();
             let ns_data = NSData::with_bytes(&bytes);

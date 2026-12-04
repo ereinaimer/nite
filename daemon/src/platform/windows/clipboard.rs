@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Memory::{
 };
 
 use super::clipboard_parse;
-use crate::platform::CapturedClipboardPayload;
+use crate::platform::{CapturedClipboardPayload, MAX_DECODED_RGBA_BYTES};
 
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 
@@ -350,22 +350,56 @@ struct BitmapInfoHeader {
     bi_clr_important: u32,
 }
 
-fn create_dib_payload(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+fn is_png_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+}
+
+fn create_dib_payload(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("Image DIB dimensions must be non-zero".to_string());
+    }
+    let bi_width = i32::try_from(width).map_err(|_| "Image width overflows i32".to_string())?;
+    let bi_height = i32::try_from(height)
+        .ok()
+        .and_then(i32::checked_neg)
+        .ok_or_else(|| "Image height overflows i32".to_string())?;
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "Image DIB dimensions overflow usize".to_string())?;
+    let bi_size_image = i32::try_from(pixel_bytes)
+        .map_err(|_| "Image DIB byte size overflows i32".to_string())?
+        as u32;
+    if rgba.len() != pixel_bytes {
+        return Err(format!(
+            "RGBA buffer length {} does not match {}x{}x4 ({})",
+            rgba.len(),
+            width,
+            height,
+            pixel_bytes
+        ));
+    }
+    let total_len = std::mem::size_of::<BitmapInfoHeader>()
+        .checked_add(pixel_bytes)
+        .ok_or_else(|| "Image DIB payload size overflows usize".to_string())?;
+
     let header = BitmapInfoHeader {
         bi_size: 40,
-        bi_width: width as i32,
-        bi_height: -(height as i32), // Negative height = top-down DIB (matches RGBA layout)
+        bi_width,
+        bi_height, // Negative height = top-down DIB (matches RGBA layout)
         bi_planes: 1,
         bi_bit_count: 32,
         bi_compression: 0, // BI_RGB (uncompressed)
-        bi_size_image: width * height * 4,
+        bi_size_image,
         bi_xpels_per_meter: 0,
         bi_ypels_per_meter: 0,
         bi_clr_used: 0,
         bi_clr_important: 0,
     };
 
-    let mut payload = Vec::with_capacity(40 + (width * height * 4) as usize);
+    let mut payload = Vec::with_capacity(total_len);
     // SAFETY: Transmuting BitmapInfoHeader to bytes is safe as it is repr(C, packed)
     // and contains only plain-old-data integers.
     let header_bytes: &[u8] = unsafe {
@@ -384,7 +418,7 @@ fn create_dib_payload(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
         payload.push(chunk[3]); // A
     }
 
-    payload
+    Ok(payload)
 }
 
 fn write_image_clipboard_exclude_from_history(
@@ -435,7 +469,7 @@ pub fn set_image_bytes_exclude_from_history(png_bytes: &[u8]) -> Result<(), Stri
         image::load_from_memory(png_bytes).map_err(|e| format!("Failed to decode image: {}", e))?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
-    let dib_payload = create_dib_payload(&rgba, width, height);
+    let dib_payload = create_dib_payload(&rgba, width, height)?;
 
     let png_for_clipboard: Cow<'_, [u8]> =
         if matches!(image::guess_format(png_bytes), Ok(image::ImageFormat::Png)) {
@@ -450,13 +484,13 @@ pub fn set_image_bytes_exclude_from_history(png_bytes: &[u8]) -> Result<(), Stri
 pub fn set_image_file_exclude_from_history(path: &std::path::Path) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Failed to read image file: {}", e))?;
     let path_str = path.to_string_lossy();
-    let is_png = path_str.ends_with(".png");
+    let is_png = is_png_path(path);
 
     let img =
         image::load_from_memory(&bytes).map_err(|e| format!("Failed to decode image: {}", e))?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
-    let dib_payload = create_dib_payload(&rgba, width, height);
+    let dib_payload = create_dib_payload(&rgba, width, height)?;
 
     let mut path_buffer = Vec::new();
     let wide: Vec<u16> = path_str.encode_utf16().collect();
@@ -532,7 +566,9 @@ unsafe fn read_clipboard_bytes_locked(format: u32, max_bytes: usize) -> Option<V
 /// Reads bounded UTF-16LE clipboard text (`CF_UNICODETEXT`).
 // SAFETY: Caller must hold an open Win32 clipboard lock on the current thread via OpenClipboard.
 unsafe fn read_clipboard_unicode_text_locked() -> Option<String> {
-    let max_utf16_bytes = MAX_TEXT_PAYLOAD_BYTES.saturating_mul(2).saturating_add(2);
+    let max_utf16_bytes = MAX_TEXT_PAYLOAD_BYTES
+        .saturating_mul(2)
+        .saturating_add(4096);
     // SAFETY: Caller guarantees the Win32 clipboard is open on this thread.
     // GlobalLock returns a heap-aligned pointer of `byte_len` bytes; dividing by 2
     // prevents out-of-bounds u16 reads, and GlobalUnlock balances GlobalLock.
@@ -644,7 +680,7 @@ pub fn try_read_clipboard_payload_bounded() -> Result<Option<CapturedClipboardPa
                 }));
             }
 
-            let dib_cap = MAX_IMAGE_PAYLOAD_BYTES.saturating_add(1024);
+            let dib_cap = MAX_DECODED_RGBA_BYTES.saturating_add(4096);
             for dib_fmt in [CF_DIBV5, CF_DIB] {
                 if let Some(dib_bytes) = read_clipboard_bytes_locked(dib_fmt, dib_cap)
                     && let Some((png_bytes, width, height)) =
@@ -680,5 +716,33 @@ pub fn try_read_clipboard_payload_bounded() -> Result<Option<CapturedClipboardPa
 
         let _ = CloseClipboard();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_windows_clipboard_create_dib_payload_checked_arithmetic() {
+        assert!(create_dib_payload(&[], 0, 1).is_err());
+        assert!(create_dib_payload(&[], 1, 0).is_err());
+        assert!(create_dib_payload(&[], 30_000, 30_000).is_err());
+        assert!(create_dib_payload(&[], u32::MAX, 2).is_err());
+        assert!(create_dib_payload(&[1, 2, 3], 1, 1).is_err());
+
+        let dib = create_dib_payload(&[10, 20, 30, 40], 1, 1).expect("valid 1x1 DIB");
+        assert_eq!(dib.len(), 44);
+        assert_eq!(&dib[40..44], &[30, 20, 10, 40]);
+    }
+
+    #[test]
+    fn test_windows_clipboard_is_png_path_case_insensitive() {
+        assert!(is_png_path(Path::new("C:\\shots\\clip.png")));
+        assert!(is_png_path(Path::new("C:\\shots\\CLIP.PNG")));
+        assert!(is_png_path(Path::new("clip.Png")));
+        assert!(!is_png_path(Path::new("clip.jpg")));
+        assert!(!is_png_path(Path::new("clip_png")));
     }
 }
