@@ -1,9 +1,15 @@
 tonic::include_proto!("nite");
 
+pub const MAX_CLIPBOARD_RPC_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+pub const CLIPBOARD_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const DAEMON_CONTROL_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Control traffic travels over OS-local transports only: a `0600` Unix socket on
 /// Unix, a same-user named pipe on Windows. No TCP, no auth token; other local
 /// users are blocked by transport permissions enforced by the kernel.
-pub async fn connect_to_daemon() -> Result<tonic::transport::Channel, tonic::transport::Error> {
+async fn connect_to_daemon_with_timeout(
+    timeout: std::time::Duration,
+) -> Result<tonic::transport::Channel, tonic::transport::Error> {
     #[cfg(all(unix, not(target_os = "android")))]
     {
         use std::convert::TryFrom;
@@ -14,7 +20,7 @@ pub async fn connect_to_daemon() -> Result<tonic::transport::Channel, tonic::tra
 
         tonic::transport::Endpoint::try_from("http://[::]:50051")?
             .connect_timeout(std::time::Duration::from_millis(500))
-            .timeout(std::time::Duration::from_secs(2))
+            .timeout(timeout)
             .connect_with_connector(service_fn(move |_: tonic::transport::Uri| {
                 let socket_path = socket_path.clone();
                 async move {
@@ -34,7 +40,7 @@ pub async fn connect_to_daemon() -> Result<tonic::transport::Channel, tonic::tra
 
         tonic::transport::Endpoint::try_from("http://[::]:50051")?
             .connect_timeout(std::time::Duration::from_millis(500))
-            .timeout(std::time::Duration::from_secs(2))
+            .timeout(timeout)
             .connect_with_connector(service_fn(move |_: tonic::transport::Uri| {
                 let pipe_path = pipe_path.clone();
                 async move {
@@ -48,10 +54,19 @@ pub async fn connect_to_daemon() -> Result<tonic::transport::Channel, tonic::tra
     {
         tonic::transport::Endpoint::from_shared("http://127.0.0.1:50051")?
             .connect_timeout(std::time::Duration::from_millis(500))
-            .timeout(std::time::Duration::from_secs(2))
+            .timeout(timeout)
             .connect()
             .await
     }
+}
+
+pub async fn connect_to_daemon() -> Result<tonic::transport::Channel, tonic::transport::Error> {
+    connect_to_daemon_with_timeout(DAEMON_CONTROL_RPC_TIMEOUT).await
+}
+
+pub async fn connect_clipboard_daemon() -> Result<tonic::transport::Channel, tonic::transport::Error>
+{
+    connect_to_daemon_with_timeout(CLIPBOARD_RPC_TIMEOUT).await
 }
 
 pub async fn get_client() -> Result<
@@ -66,10 +81,12 @@ pub async fn get_clipboard_client() -> Result<
     clipboard_service_client::ClipboardServiceClient<tonic::transport::Channel>,
     tonic::transport::Error,
 > {
-    let channel = connect_to_daemon().await?;
-    Ok(clipboard_service_client::ClipboardServiceClient::new(
-        channel,
-    ))
+    let channel = connect_clipboard_daemon().await?;
+    Ok(
+        clipboard_service_client::ClipboardServiceClient::new(channel)
+            .max_decoding_message_size(MAX_CLIPBOARD_RPC_MESSAGE_BYTES)
+            .max_encoding_message_size(MAX_CLIPBOARD_RPC_MESSAGE_BYTES),
+    )
 }
 
 /// Blocks on the daemon's `Pause`/`Resume` RPC. `Ok(())` means the
@@ -342,5 +359,11 @@ mod tests {
         };
         assert_eq!(summary.id, "id-1");
         assert_eq!(ClipboardEventType::Added as i32, 1);
+    }
+
+    #[test]
+    fn test_clipboard_rpc_limits_and_timeout_constants() {
+        assert_eq!(MAX_CLIPBOARD_RPC_MESSAGE_BYTES, 32 * 1024 * 1024);
+        assert_eq!(CLIPBOARD_RPC_TIMEOUT, std::time::Duration::from_secs(15));
     }
 }

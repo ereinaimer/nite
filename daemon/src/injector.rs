@@ -3,6 +3,7 @@ mod gate;
 mod inject;
 mod simulate;
 
+pub(crate) use gate::inject_mutex;
 pub use gate::{
     IS_INJECTING, InjectionFlagGuard, InjectionVisibilityGuard, abort_injection,
     capture_generation, init_injection_pool, is_aborted, spawn_guarded_injection_thread,

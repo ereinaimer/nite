@@ -1,6 +1,6 @@
 use super::*;
 use crate::engine::variables::ExpansionStep;
-use crate::engine::variables::system::clipboard::MAX_PAYLOAD_BYTES;
+use crate::engine::variables::system::clipboard::MAX_HOT_CACHE_BYTES;
 use crate::stats::TriggerStatKind;
 use std::sync::Arc;
 
@@ -776,7 +776,9 @@ fn inline_run_templates_skip_blind_undo_registration() {
 
 #[test]
 fn clipboard_payload_at_history_ceiling_skips_blind_undo_registration() {
-    crate::engine::variables::system::clipboard::set_mock_clip(Some("x".repeat(MAX_PAYLOAD_BYTES)));
+    crate::engine::variables::system::clipboard::set_mock_clip(Some(
+        "x".repeat(MAX_HOT_CACHE_BYTES),
+    ));
 
     let state = Arc::new(EngineState::new());
     state.load_actions(vec![(

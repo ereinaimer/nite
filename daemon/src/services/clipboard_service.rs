@@ -303,18 +303,22 @@ impl ClipboardService for ClipboardServiceImpl {
         let include_pinned = request.into_inner().include_pinned;
         let deleted_count = run_db(move |conn| {
             let count = clear_clipboard_history(conn, include_pinned).map_err(map_db_err)?;
-            refresh_clip_cache(conn, "clear_history");
+            if count > 0 {
+                refresh_clip_cache(conn, "clear_history");
+            }
             Ok(count as u64)
         })
         .await?;
 
-        emit_clipboard_event(ClipboardEvent {
-            event_type: ClipboardEventType::Cleared as i32,
-            entry: None,
-            deleted_id: String::new(),
-            cleared_include_pinned: include_pinned,
-        });
-        self.notify_sync();
+        if deleted_count > 0 {
+            emit_clipboard_event(ClipboardEvent {
+                event_type: ClipboardEventType::Cleared as i32,
+                entry: None,
+                deleted_id: String::new(),
+                cleared_include_pinned: include_pinned,
+            });
+            self.notify_sync();
+        }
         Ok(Response::new(ClearClipboardHistoryResponse {
             deleted_count,
         }))
@@ -353,18 +357,27 @@ impl ClipboardService for ClipboardServiceImpl {
         let as_plain_text = req.as_plain_text;
         let paste_delay_ms = req.paste_delay_ms.min(MAX_PASTE_DELAY_MS);
 
-        let promoted = run_db(move |conn| {
-            let promoted = write_and_promote_entry(conn, &id, as_plain_text)?;
-            let _guard = InjectionFlagGuard::begin();
+        let promoted =
+            run_db(move |conn| write_and_promote_entry(conn, &id, as_plain_text)).await?;
+
+        tokio::task::spawn_blocking(move || {
+            let _inject_guard = match crate::injector::inject_mutex().lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => {
+                    tracing::warn!("inject mutex poisoned; recovering");
+                    poisoned.into_inner()
+                }
+            };
+            let _flag_guard = InjectionFlagGuard::begin();
             if paste_delay_ms > 0 {
                 std::thread::sleep(Duration::from_millis(u64::from(paste_delay_ms)));
             }
             let injector = get_injector();
             injector.pre_release_modifiers();
             injector.simulate_paste();
-            Ok(promoted)
         })
-        .await?;
+        .await
+        .map_err(|e| Status::internal(format!("Clipboard paste task failed: {e}")))?;
 
         let proto = summary_to_proto(&promoted);
         emit_clipboard_event(ClipboardEvent {
@@ -388,14 +401,18 @@ impl ClipboardService for ClipboardServiceImpl {
         let (tx, stream_rx) = tokio::sync::mpsc::channel(WATCH_STREAM_BUFFER);
         tokio::spawn(async move {
             loop {
-                match rx.recv().await {
-                    Ok(event) => {
-                        if tx.send(Ok(event)).await.is_err() {
-                            break;
+                tokio::select! {
+                    biased;
+                    _ = tx.closed() => break,
+                    recv = rx.recv() => match recv {
+                        Ok(event) => {
+                            if tx.send(Ok(event)).await.is_err() {
+                                break;
+                            }
                         }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
                     }
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => break,
                 }
             }
         });
@@ -843,5 +860,264 @@ mod tests {
             );
             assert!(!crate::injector::IS_INJECTING.load(std::sync::atomic::Ordering::SeqCst));
         });
+    }
+
+    #[test]
+    fn test_get_entry_tonic_transfers_over_5mib_payload() {
+        let _lock = crate::hook::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_env, conn) = TestEnvGuard::new();
+
+        let large_text = "x".repeat(5 * 1024 * 1024 + 4096);
+        let rec = record_clipboard_entry(
+            &conn,
+            NewClipboardEntry::text(large_text.clone(), None, None, "dev-1".to_string()),
+        )
+        .unwrap();
+
+        run_async(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback");
+            let addr = listener.local_addr().expect("local addr");
+            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+            let server_task = tokio::spawn(async move {
+                tonic::transport::Server::builder()
+                    .add_service(crate::build_clipboard_rpc_service(
+                        ClipboardServiceImpl::new(None),
+                    ))
+                    .serve_with_incoming_shutdown(incoming, async move {
+                        let _ = shutdown_rx.await;
+                    })
+                    .await
+                    .expect("tonic test server");
+            });
+
+            let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+                .expect("endpoint")
+                .timeout(nite_core::rpc::CLIPBOARD_RPC_TIMEOUT)
+                .connect()
+                .await
+                .expect("connect");
+            let mut client =
+                nite_core::rpc::clipboard_service_client::ClipboardServiceClient::new(channel)
+                    .max_decoding_message_size(nite_core::rpc::MAX_CLIPBOARD_RPC_MESSAGE_BYTES)
+                    .max_encoding_message_size(nite_core::rpc::MAX_CLIPBOARD_RPC_MESSAGE_BYTES);
+
+            let resp = client
+                .get_entry(Request::new(GetClipboardEntryRequest {
+                    id: rec.summary.id.clone(),
+                }))
+                .await
+                .expect("GetEntry >5 MiB must not fail with OutOfRange")
+                .into_inner();
+            assert_eq!(resp.plain_text.len(), large_text.len());
+            assert_eq!(resp.plain_text, large_text);
+
+            let _ = shutdown_tx.send(());
+            let _ = server_task.await;
+        });
+    }
+
+    #[test]
+    fn test_clear_empty_history_does_not_emit_event_or_wake_sync() {
+        let _lock = crate::hook::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_env, conn) = TestEnvGuard::new();
+
+        let pinned = record_clipboard_entry(
+            &conn,
+            NewClipboardEntry::text("keep me".to_string(), None, None, "dev-1".to_string()),
+        )
+        .unwrap();
+        set_clipboard_entry_pinned(&conn, &pinned.summary.id, true).unwrap();
+
+        let sync_notify = Arc::new(Notify::new());
+        let service = ClipboardServiceImpl::new(Some(sync_notify.clone()));
+
+        run_async(async {
+            let mut stream = service
+                .watch_clipboard(Request::new(WatchClipboardRequest {}))
+                .await
+                .unwrap()
+                .into_inner();
+
+            let resp = service
+                .clear_history(Request::new(ClearClipboardHistoryRequest {
+                    include_pinned: false,
+                }))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(resp.deleted_count, 0);
+
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), stream.next())
+                    .await
+                    .is_err(),
+                "clear_history with deleted_count == 0 must not emit Cleared event"
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), sync_notify.notified())
+                    .await
+                    .is_err(),
+                "clear_history with deleted_count == 0 must not wake sync"
+            );
+
+            // Clear the pinned entry, then verify clearing a completely empty table also does nothing.
+            let cleared_pinned = service
+                .clear_history(Request::new(ClearClipboardHistoryRequest {
+                    include_pinned: true,
+                }))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(cleared_pinned.deleted_count, 1);
+            let _ = tokio::time::timeout(Duration::from_millis(200), stream.next())
+                .await
+                .expect("expected Cleared event")
+                .expect("stream item")
+                .unwrap();
+            tokio::time::timeout(Duration::from_millis(200), sync_notify.notified())
+                .await
+                .expect("expected sync wake when entry was deleted");
+
+            let resp_empty = service
+                .clear_history(Request::new(ClearClipboardHistoryRequest {
+                    include_pinned: true,
+                }))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(resp_empty.deleted_count, 0);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), stream.next())
+                    .await
+                    .is_err(),
+                "clear_history on empty history must not emit Cleared event"
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), sync_notify.notified())
+                    .await
+                    .is_err(),
+                "clear_history on empty history must not wake sync"
+            );
+        });
+    }
+
+    #[test]
+    fn test_watch_clipboard_drops_receiver_promptly_on_stream_close() {
+        let _lock = crate::hook::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_env, _conn) = TestEnvGuard::new();
+        let service = ClipboardServiceImpl::new(None);
+
+        run_async(async {
+            let baseline = clipboard_event_sender().receiver_count();
+            let stream = service
+                .watch_clipboard(Request::new(WatchClipboardRequest {}))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(clipboard_event_sender().receiver_count(), baseline + 1);
+
+            drop(stream);
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            while clipboard_event_sender().receiver_count() > baseline
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                clipboard_event_sender().receiver_count(),
+                baseline,
+                "watch_clipboard forwarder must exit immediately when client stream closes"
+            );
+        });
+    }
+
+    #[test]
+    fn test_paste_entry_serializes_with_inject_mutex() {
+        let _lock = crate::hook::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_env, conn) = TestEnvGuard::new();
+
+        let rec = record_clipboard_entry(
+            &conn,
+            NewClipboardEntry::text("paste target".to_string(), None, None, "dev-1".to_string()),
+        )
+        .unwrap();
+        let entry_id = rec.summary.id.clone();
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let lock_holder = std::thread::spawn(move || {
+            let _guard = crate::injector::inject_mutex()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().expect("inject mutex acquired");
+
+        run_async(async move {
+            let service = ClipboardServiceImpl::new(None);
+            let paste_handle = tokio::spawn(async move {
+                service
+                    .paste_entry(Request::new(PasteClipboardEntryRequest {
+                        id: entry_id,
+                        as_plain_text: false,
+                        paste_delay_ms: 5,
+                    }))
+                    .await
+            });
+
+            // Clipboard write + DB promotion must complete before acquiring inject_mutex.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if get_clipboard_manager()
+                    .ok()
+                    .and_then(|mut c| c.get_text().ok())
+                    .as_deref()
+                    == Some("paste target")
+                {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "write_and_promote_entry should complete while inject_mutex is held"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            // Paste simulation must still be blocked on inject_mutex.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(
+                test_injector().recorded().is_empty(),
+                "simulate_paste must wait for inject_mutex"
+            );
+            assert!(!crate::injector::IS_INJECTING.load(std::sync::atomic::Ordering::SeqCst));
+
+            let _ = release_tx.send(());
+            let resp = paste_handle
+                .await
+                .expect("paste task join")
+                .expect("paste rpc")
+                .into_inner();
+            assert!(resp.success);
+            assert_eq!(
+                test_injector().recorded(),
+                vec!["pre_release_modifiers".to_string(), "paste".to_string()]
+            );
+            assert!(!crate::injector::IS_INJECTING.load(std::sync::atomic::Ordering::SeqCst));
+        });
+
+        lock_holder.join().expect("lock holder thread");
     }
 }

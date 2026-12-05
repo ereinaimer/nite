@@ -281,13 +281,39 @@ async fn pull_clipboard_pages(
 
             let pre_existing_dup_id = find_pre_existing_duplicate_id(conn, &payload);
             let outcome =
-                reconcile_cloud_clipboard_entry(conn, &payload, downloaded_zstd.as_deref())
-                    .map_err(|e| {
-                        SyncStatus::Error(format!(
+                match reconcile_cloud_clipboard_entry(conn, &payload, downloaded_zstd.as_deref()) {
+                    Ok(outcome) => outcome,
+                    Err(
+                        e @ (nite_core::Error::Database(_)
+                        | nite_core::Error::Io(_)
+                        | nite_core::Error::Rpc(_)
+                        | nite_core::Error::Transport(_)
+                        | nite_core::Error::QuotaExceeded(_)
+                        | nite_core::Error::Lease(_)
+                        | nite_core::Error::ClockDrift(_)),
+                    ) => {
+                        return Err(SyncStatus::Error(format!(
                             "Failed to reconcile clipboard entry {}: {e}",
                             payload.id
-                        ))
-                    })?;
+                        )));
+                    }
+                    Err(
+                        e @ (nite_core::Error::Config(_)
+                        | nite_core::Error::Service(_)
+                        | nite_core::Error::Json(_)
+                        | nite_core::Error::Engine(_)
+                        | nite_core::Error::NotFound(_)),
+                    ) => {
+                        tracing::warn!(
+                            entry_id = %payload.id,
+                            entry_type = %payload.entry_type,
+                            error = %e,
+                            "Skipping invalid or corrupt remote clipboard entry"
+                        );
+                        watermark.observe(effective_ts);
+                        continue;
+                    }
+                };
 
             if collect_reconcile_events(
                 conn,

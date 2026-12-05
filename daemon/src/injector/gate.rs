@@ -244,7 +244,7 @@ pub fn init_injection_pool() {
     INJECTION_POOL.set(tx).ok();
 }
 
-pub(super) fn inject_mutex() -> &'static Mutex<()> {
+pub(crate) fn inject_mutex() -> &'static Mutex<()> {
     static M: OnceLock<Mutex<()>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(()))
 }

@@ -28,6 +28,14 @@ static FILE_LOG_GUARD: std::sync::OnceLock<Option<tracing_appender::non_blocking
 pub(crate) static TOKIO_HANDLE: std::sync::OnceLock<tokio::runtime::Handle> =
     std::sync::OnceLock::new();
 
+pub(crate) fn build_clipboard_rpc_service(
+    service: crate::services::clipboard_service::ClipboardServiceImpl,
+) -> ClipboardServiceServer<crate::services::clipboard_service::ClipboardServiceImpl> {
+    ClipboardServiceServer::new(service)
+        .max_decoding_message_size(nite_core::rpc::MAX_CLIPBOARD_RPC_MESSAGE_BYTES)
+        .max_encoding_message_size(nite_core::rpc::MAX_CLIPBOARD_RPC_MESSAGE_BYTES)
+}
+
 /// Global voice session manager — set once at daemon startup, read from the hook callback.
 pub(crate) static VOICE_SESSION: std::sync::OnceLock<
     std::sync::Arc<crate::voice::VoiceSessionManager>,
@@ -737,7 +745,7 @@ pub fn start() -> nite_core::error::Result<()> {
                             );
                             let server_future = Server::builder()
                                 .add_service(DaemonControlServer::new(daemon_service))
-                                .add_service(ClipboardServiceServer::new(clipboard_service))
+                                .add_service(build_clipboard_rpc_service(clipboard_service))
                                 .serve_with_incoming_shutdown(stream, shutdown_signal);
 
                             if let Err(e) = server_future.await {
@@ -827,7 +835,7 @@ pub fn start() -> nite_core::error::Result<()> {
                     let stream = tokio_stream::wrappers::ReceiverStream::new(connection_rx);
                     let server_future = Server::builder()
                         .add_service(DaemonControlServer::new(daemon_service))
-                        .add_service(ClipboardServiceServer::new(clipboard_service))
+                        .add_service(build_clipboard_rpc_service(clipboard_service))
                         .serve_with_incoming_shutdown(stream, shutdown_signal);
 
                     if let Err(e) = server_future.await {
@@ -845,7 +853,7 @@ pub fn start() -> nite_core::error::Result<()> {
                     info!("Starting fallback gRPC server on {}", addr);
                     let server_future = Server::builder()
                         .add_service(DaemonControlServer::new(daemon_service))
-                        .add_service(ClipboardServiceServer::new(clipboard_service))
+                        .add_service(build_clipboard_rpc_service(clipboard_service))
                         .serve_with_shutdown(addr, shutdown_signal);
                     if let Err(e) = server_future.await {
                         error!("gRPC server failed: {}", e);

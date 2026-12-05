@@ -321,7 +321,7 @@ mod tests {
         assert!(manager.record_text("alpha".to_string()));
         assert!(!manager.record_text(String::new()));
         assert!(!manager.record_text("alpha".to_string()));
-        assert!(!manager.record_text("x".repeat(MAX_PAYLOAD_BYTES + 1)));
+        assert!(!manager.record_text("x".repeat(MAX_HOT_CACHE_BYTES + 1)));
 
         assert_eq!(manager.get(0), Some("alpha".to_string()));
         assert_eq!(manager.get(1), None);

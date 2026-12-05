@@ -1,5 +1,5 @@
 use crate::engine::variables::ExpansionStep;
-use crate::engine::variables::system::clipboard::MAX_PAYLOAD_BYTES;
+use crate::engine::variables::system::clipboard::MAX_HOT_CACHE_BYTES;
 
 impl crate::engine::evaluator::Evaluator {
     pub(crate) fn allows_blind_undo(&self, steps: &[ExpansionStep]) -> bool {
@@ -27,7 +27,7 @@ impl crate::engine::evaluator::Evaluator {
 
         // Clipboard history can legally hold a full 1 MB payload. Treat that ceiling as unsafe
         // for blind undo so Nite never floods the OS with a huge backspace replay.
-        text_bytes < MAX_PAYLOAD_BYTES
+        text_bytes < MAX_HOT_CACHE_BYTES
     }
 
     pub(crate) fn undo_trigger_for_steps(
