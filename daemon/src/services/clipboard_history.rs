@@ -23,7 +23,6 @@ pub static CLIPBOARD_SHOULD_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 pub(super) static CLIPBOARD_SUSPENDED: Mutex<bool> = Mutex::new(false);
 pub(super) static CLIPBOARD_CONDVAR: Condvar = Condvar::new();
 
-#[allow(dead_code)] // Used by suppress_clipboard_hash (wired into ClipboardService RPCs in Task 6).
 const SUPPRESS_TTL: Duration = Duration::from_secs(2);
 static SUPPRESSED_HASHES: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
 static CLIPBOARD_EVENTS: OnceLock<tokio::sync::broadcast::Sender<ClipboardEvent>> = OnceLock::new();
@@ -70,7 +69,6 @@ pub fn summary_to_proto(summary: &ClipboardEntrySummary) -> ProtoSummary {
     }
 }
 
-#[allow(dead_code)] // Called by ClipboardService CopyEntry/PasteEntry RPCs (Task 6) and unit tests.
 pub fn suppress_clipboard_hash(content_hash: &str) {
     if content_hash.is_empty() {
         return;

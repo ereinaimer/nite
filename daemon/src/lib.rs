@@ -2,6 +2,7 @@
 // See LICENSE for details.
 
 use nite_core::db::init;
+use nite_core::rpc::clipboard_service_server::ClipboardServiceServer;
 use nite_core::rpc::daemon_control_server::DaemonControlServer;
 #[cfg(not(any(all(unix, not(target_os = "android")), target_os = "windows")))]
 use std::net::SocketAddr;
@@ -683,6 +684,10 @@ pub fn start() -> nite_core::error::Result<()> {
                 .sync_notify(sync_notify.clone())
                 .build()
                 .map_err(nite_core::error::Error::Config)?;
+            let clipboard_service =
+                crate::services::clipboard_service::ClipboardServiceImpl::new(Some(
+                    sync_notify.clone(),
+                ));
 
             let mut shutdown_watch_rx = shutdown_watch_rx.clone();
             let shutdown_signal = async move {
@@ -732,6 +737,7 @@ pub fn start() -> nite_core::error::Result<()> {
                             );
                             let server_future = Server::builder()
                                 .add_service(DaemonControlServer::new(daemon_service))
+                                .add_service(ClipboardServiceServer::new(clipboard_service))
                                 .serve_with_incoming_shutdown(stream, shutdown_signal);
 
                             if let Err(e) = server_future.await {
@@ -821,6 +827,7 @@ pub fn start() -> nite_core::error::Result<()> {
                     let stream = tokio_stream::wrappers::ReceiverStream::new(connection_rx);
                     let server_future = Server::builder()
                         .add_service(DaemonControlServer::new(daemon_service))
+                        .add_service(ClipboardServiceServer::new(clipboard_service))
                         .serve_with_incoming_shutdown(stream, shutdown_signal);
 
                     if let Err(e) = server_future.await {
@@ -838,6 +845,7 @@ pub fn start() -> nite_core::error::Result<()> {
                     info!("Starting fallback gRPC server on {}", addr);
                     let server_future = Server::builder()
                         .add_service(DaemonControlServer::new(daemon_service))
+                        .add_service(ClipboardServiceServer::new(clipboard_service))
                         .serve_with_shutdown(addr, shutdown_signal);
                     if let Err(e) = server_future.await {
                         error!("gRPC server failed: {}", e);
