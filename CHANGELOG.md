@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Complete Keystroke Tracking**: Keys that type multiple characters are now tracked, so later triggers keep matching after unusual key output.
 
 ### Added
+- **Clipboard Manager Backend**: Capture, search, pin, copy, and auto-paste unlimited plain text, rich HTML, and images with cross-device cloud sync.
 - **Realtime Cross-Device Synchronization**: Instantly synchronize trigger and setting updates across devices using event-driven push notifications with zero background polling.
 - **Remote Desktop Trigger Support**: Enable word and hotkey expansions across remote desktop sessions (RustDesk, VNC) and on-screen keyboards by filtering only nite's synthetic events.
 - **Voice Speed & Multilingual Restoration**: Pre-warmed HTTPS connections on keypress and automatically restored authentic native scripts for non-Latin languages.

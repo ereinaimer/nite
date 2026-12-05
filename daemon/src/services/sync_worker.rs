@@ -113,7 +113,7 @@ impl SyncWorker {
         }
     }
 
-    fn handle_outbox_network_error(
+    pub(crate) fn handle_outbox_network_error(
         conn: &rusqlite::Connection,
         entry: &nite_core::db::crud::OutboxEntry,
         e: &reqwest::Error,
@@ -385,6 +385,19 @@ impl SyncWorker {
             let _ = nite_core::db::crud::set_sync_checkpoint(conn, "snippets_backfilled_v2", 1);
         }
 
+        if nite_core::db::crud::get_sync_checkpoint(conn, "clipboard_entries_backfilled_v1")
+            .unwrap_or(0)
+            == 0
+            && nite_core::db::crud::clipboard::backfill_untracked_clipboard_entries_to_outbox(conn)
+                .is_ok()
+        {
+            let _ = nite_core::db::crud::set_sync_checkpoint(
+                conn,
+                "clipboard_entries_backfilled_v1",
+                1,
+            );
+        }
+
         let client = match client {
             Some(c) => c,
             None => return SyncStatus::NotAuthenticated,
@@ -415,10 +428,14 @@ impl SyncWorker {
         if let Err(e) = purge_deleted_tombstones(conn, 30 * 86400) {
             tracing::warn!("Tombstone GC error: {e}");
         }
+        if let Err(e) = nite_core::db::crud::purge_deleted_clipboard_tombstones(conn, 30 * 86400) {
+            tracing::warn!("Clipboard tombstone GC error: {e}");
+        }
 
         let mut pushed_snippets = 0;
         let mut pushed_settings = 0;
         let mut pushed_stats = 0;
+        let mut pushed_clipboard = 0;
         let mut pulled_snippets = 0;
         let mut pulled_settings = 0;
 
@@ -1061,6 +1078,20 @@ impl SyncWorker {
                             }
                         }
                     }
+                    "clipboard_entry" => {
+                        match crate::services::clipboard_sync::push_clipboard_outbox_entry(
+                            conn,
+                            client,
+                            entry,
+                            &mut tokens,
+                        )
+                        .await
+                        {
+                            Ok(true) => pushed_clipboard += 1,
+                            Ok(false) => {}
+                            Err(err_status) => return err_status,
+                        }
+                    }
                     unknown => {
                         tracing::warn!("Unknown outbox entity_type: {unknown}");
                         let _ = nite_core::db::crud::delete_outbox_entry(conn, entry.id);
@@ -1632,6 +1663,25 @@ impl SyncWorker {
             )
         {
             tracing::warn!("Failed to set user_app_stats sync checkpoint: {e}");
+        }
+
+        let pulled_clipboard = match crate::services::clipboard_sync::sync_pull_clipboard_entries(
+            conn,
+            client,
+            &mut tokens,
+        )
+        .await
+        {
+            Ok(count) => count,
+            Err(err_status) => return err_status,
+        };
+
+        if pushed_clipboard > 0 || pulled_clipboard > 0 {
+            tracing::info!(
+                pulled_clipboard,
+                pushed_clipboard,
+                "Clipboard cloud sync completed"
+            );
         }
 
         SyncStatus::Success {

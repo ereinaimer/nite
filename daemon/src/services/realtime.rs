@@ -17,7 +17,8 @@ pub fn build_realtime_ws_url(base_url: &str, anon_key: &str) -> String {
     format!("{ws_base}/realtime/v1/websocket?apikey={anon_key}&vsn=1.0.0")
 }
 
-/// Generates the Phoenix channel join message subscribing to snippets and user_settings table changes.
+/// Generates the Phoenix channel join message subscribing to snippets, user_settings,
+/// and clipboard_entries table changes.
 pub fn phoenix_join_message() -> String {
     serde_json::json!({
         "topic": "realtime:public",
@@ -26,7 +27,8 @@ pub fn phoenix_join_message() -> String {
             "config": {
                 "postgres_changes": [
                     { "event": "*", "schema": "public", "table": "snippets" },
-                    { "event": "*", "schema": "public", "table": "user_settings" }
+                    { "event": "*", "schema": "public", "table": "user_settings" },
+                    { "event": "*", "schema": "public", "table": "clipboard_entries" }
                 ]
             }
         },
@@ -251,6 +253,25 @@ mod tests {
         assert_eq!(
             url_wss,
             "wss://custom.domain/realtime/v1/websocket?apikey=key&vsn=1.0.0"
+        );
+    }
+
+    #[test]
+    fn test_phoenix_join_message_subscribes_to_clipboard_entries() {
+        let val: serde_json::Value =
+            serde_json::from_str(&phoenix_join_message()).expect("valid join json");
+        let changes = val["payload"]["config"]["postgres_changes"]
+            .as_array()
+            .expect("postgres_changes array");
+        let tables: Vec<&str> = changes
+            .iter()
+            .filter_map(|entry| entry.get("table").and_then(|t| t.as_str()))
+            .collect();
+        assert!(tables.contains(&"snippets"));
+        assert!(tables.contains(&"user_settings"));
+        assert!(
+            tables.contains(&"clipboard_entries"),
+            "phoenix_join_message must subscribe to clipboard_entries: {val}"
         );
     }
 

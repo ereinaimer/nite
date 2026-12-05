@@ -787,7 +787,7 @@ async fn test_sync_worker_authenticated_two_way_cycle() {
     let port = listener.local_addr().unwrap().port();
 
     let server_handle = std::thread::spawn(move || {
-        for _ in 0..8 {
+        for _ in 0..9 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             use std::io::{Read, Write};
@@ -939,7 +939,7 @@ async fn test_sync_worker_proactive_token_refresh() {
 
     let server_handle = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for _ in 0..8 {
+        for _ in 0..9 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap();
@@ -1029,7 +1029,7 @@ async fn test_sync_worker_reactive_refresh_on_401() {
 
     let server_handle = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for _ in 0..9 {
+        for _ in 0..10 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap();
@@ -1130,7 +1130,7 @@ async fn test_sync_settings_with_strict_allowlist_ignores_sensitive_and_hardware
         use std::io::{Read, Write};
         let start = std::time::Instant::now();
         let mut handled = 0;
-        while handled < 8 && start.elapsed() < std::time::Duration::from_secs(3) {
+        while handled < 9 && start.elapsed() < std::time::Duration::from_secs(3) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
@@ -1333,7 +1333,7 @@ async fn test_sync_trigger_daily_stats_and_global_stats_upload() {
         use std::io::{Read, Write};
         let start = std::time::Instant::now();
         let mut handled = 0;
-        while handled < 11 && start.elapsed() < std::time::Duration::from_secs(3) {
+        while handled < 12 && start.elapsed() < std::time::Duration::from_secs(3) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
@@ -1472,7 +1472,7 @@ async fn test_activity_events_sync_and_mark_synced() {
         use std::io::{Read, Write};
         let start = std::time::Instant::now();
         let mut handled = 0;
-        while handled < 8 && start.elapsed() < std::time::Duration::from_secs(3) {
+        while handled < 9 && start.elapsed() < std::time::Duration::from_secs(3) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
@@ -1566,9 +1566,9 @@ async fn test_bidirectional_sync_restores_all_entities_on_fresh_database() {
         use std::io::{Read, Write};
         let start = std::time::Instant::now();
         let mut handled = 0;
-        // Cycle 1: 7 GETs (restore from cloud, including quota)
-        // Cycle 2: 7 GETs + 6 POSTs (push local mutations to cloud)
-        while handled < 20 && start.elapsed() < std::time::Duration::from_secs(6) {
+        // Cycle 1: 8 GETs (restore from cloud, including quota and clipboard_entries)
+        // Cycle 2: 8 GETs + 6 POSTs (push local mutations to cloud)
+        while handled < 22 && start.elapsed() < std::time::Duration::from_secs(6) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
@@ -1770,6 +1770,9 @@ async fn test_bidirectional_sync_restores_all_entities_on_fresh_database() {
                         assert!(req.contains("\"device_id\":"));
                         assert!(req.contains("\"user_id\":"));
                         let resp = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        stream.write_all(resp.as_bytes()).unwrap();
+                    } else if req.starts_with("GET /rest/v1/") {
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
                         stream.write_all(resp.as_bytes()).unwrap();
                     }
                     handled += 1;
@@ -2912,7 +2915,7 @@ async fn test_checkpoint_watermark_pull_does_not_create_outbox_entries() {
         use std::io::{Read, Write};
         let start = std::time::Instant::now();
         let mut handled = 0;
-        while handled < 14 && start.elapsed() < std::time::Duration::from_secs(5) {
+        while handled < 16 && start.elapsed() < std::time::Duration::from_secs(5) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
@@ -2924,7 +2927,7 @@ async fn test_checkpoint_watermark_pull_does_not_create_outbox_entries() {
                     let req = String::from_utf8_lossy(&buf[..n]);
 
                     if req.starts_with("GET /rest/v1/snippets") {
-                        if handled < 7 {
+                        if handled < 8 {
                             // Cycle 1: First pull with initial checkpoint
                             let remote_snippet = CloudSnippetPayload {
                                 user_id: None,
@@ -3089,7 +3092,7 @@ async fn test_record_quota_burn_rpc_payload_and_balance_update() {
 
     let server_handle = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for _ in 0..8 {
+        for _ in 0..9 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap();
@@ -3176,7 +3179,7 @@ async fn test_sync_worker_backfills_untracked_triggers_and_pushes() {
 
     let server_handle = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for _ in 0..8 {
+        for _ in 0..9 {
             let (mut stream, _) = match listener.accept() {
                 Ok(s) => s,
                 Err(_) => break,
@@ -3268,7 +3271,7 @@ async fn test_sync_worker_recovers_untracked_triggers_with_v2_checkpoint() {
 
     let server_handle = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for _ in 0..8 {
+        for _ in 0..9 {
             let (mut stream, _) = match listener.accept() {
                 Ok(s) => s,
                 Err(_) => break,
@@ -3384,7 +3387,7 @@ async fn test_outbox_drops_poisoned_entry_on_fatal_400_and_proceeds() {
         use std::io::{Read, Write};
         let start = std::time::Instant::now();
         let mut handled = 0;
-        while handled < 15 && start.elapsed() < std::time::Duration::from_secs(5) {
+        while handled < 11 && start.elapsed() < std::time::Duration::from_secs(5) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
@@ -4963,4 +4966,927 @@ fn test_handle_outbox_failure_drops_fatal_client_error_and_records_transient_err
         fatal_remaining, 0,
         "Fatal entry must be dropped from sync_outbox"
     );
+}
+
+fn read_http_request_full(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut buf).unwrap();
+        assert!(n > 0, "unexpected EOF before HTTP headers completed");
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+
+    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+    let content_length = head
+        .lines()
+        .find_map(|line| {
+            let (name, val) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                val.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+
+    while raw.len() < header_end + content_length {
+        let n = stream.read(&mut buf).unwrap();
+        assert!(n > 0, "unexpected EOF before HTTP body completed");
+        raw.extend_from_slice(&buf[..n]);
+    }
+
+    let body = raw[header_end..header_end + content_length].to_vec();
+    (head, body)
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn test_sync_clipboard_push_and_pull_text_and_html() {
+    use nite_core::db::crud::clipboard::{
+        ClipboardEntryType, CloudClipboardEntryPayload, NewClipboardEntry, canonical_content_hash,
+        get_clipboard_entry, now_unix_ms, record_clipboard_entry,
+        serialize_clipboard_entry_to_cloud,
+    };
+    use nite_core::engine::variables::system::clipboard::clip_manager;
+    use nite_core::rpc::ClipboardEventType;
+    use std::io::Write;
+
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::hook::tests::mock_keystore::use_mock_keystore();
+    clip_manager().clear();
+
+    let tokens = nite_core::cloud::AuthTokens {
+        access_token: "mock-clip-token".to_string(),
+        refresh_token: "mock-clip-refresh".to_string(),
+        user_id: "user-clip-1".to_string(),
+        expires_at: Some(2000000000),
+    };
+    nite_core::cloud::store_tokens(&tokens).unwrap();
+
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+
+    let mut event_rx = crate::services::clipboard_history::clipboard_event_sender().subscribe();
+
+    let local_text = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::text(
+            "local synced text".to_string(),
+            Some("notepad.exe".to_string()),
+            Some("notes.txt".to_string()),
+            "dev-local".to_string(),
+        ),
+    )
+    .unwrap();
+    let local_html = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::html(
+            "<p>local <b>html</b></p>".to_string(),
+            Some("local html".to_string()),
+            Some("chrome.exe".to_string()),
+            Some("Browser".to_string()),
+            "dev-local".to_string(),
+        ),
+    )
+    .unwrap();
+
+    let remote_text_id = "00000000-0000-0000-0000-00000000c101".to_string();
+    let remote_html_id = "00000000-0000-0000-0000-00000000c102".to_string();
+    let remote_html_raw = "<div>remote <i>html</i></div>";
+    let remote_text_ts = nite_core::chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00Z")
+        .unwrap()
+        .timestamp();
+    let remote_html_ts = nite_core::chrono::DateTime::parse_from_rfc3339("2026-12-01T10:05:00Z")
+        .unwrap()
+        .timestamp();
+    let future_ms = now_unix_ms() + 10_000;
+
+    // Produce an authentic compressed HTML payload using nite_core's serializer
+    let remote_helper_conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&remote_helper_conn).unwrap();
+    let helper_html = record_clipboard_entry(
+        &remote_helper_conn,
+        NewClipboardEntry::html(
+            remote_html_raw.to_string(),
+            Some("remote html".to_string()),
+            Some("edge.exe".to_string()),
+            None,
+            "dev-remote".to_string(),
+        ),
+    )
+    .unwrap();
+    let mut remote_html_payload =
+        serialize_clipboard_entry_to_cloud(&remote_helper_conn, &helper_html.summary.id)
+            .unwrap()
+            .unwrap();
+    remote_html_payload.user_id = Some("user-clip-1".to_string());
+    remote_html_payload.id = remote_html_id.clone();
+    remote_html_payload.is_pinned = true;
+    remote_html_payload.copy_count = 2;
+    remote_html_payload.last_copied_at = future_ms + 1_000;
+    remote_html_payload.updated_at = remote_html_ts;
+
+    let remote_items = vec![
+        CloudClipboardEntryPayload {
+            user_id: Some("user-clip-1".to_string()),
+            id: remote_text_id.clone(),
+            device_id: "dev-remote".to_string(),
+            content_hash: canonical_content_hash(ClipboardEntryType::Text, b"remote synced text"),
+            entry_type: "text".to_string(),
+            plain_text: "remote synced text".to_string(),
+            preview_text: "remote synced text".to_string(),
+            blob_hash: None,
+            html_compressed_b64: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 18,
+            source_app: Some("code.exe".to_string()),
+            source_window_title: Some("editor".to_string()),
+            is_pinned: false,
+            copy_count: 1,
+            last_copied_at: future_ms,
+            created_at: future_ms,
+            version: 1,
+            is_deleted: false,
+            updated_at: remote_text_ts,
+        },
+        remote_html_payload,
+    ];
+    let remote_body = serde_json::to_string(&remote_items).unwrap();
+
+    let pushed_payloads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<
+        CloudClipboardEntryPayload,
+    >::new()));
+    let pushed_payloads_clone = pushed_payloads.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_clone = stop.clone();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+
+    let server_handle = std::thread::spawn(move || {
+        while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let (head, body) = read_http_request_full(&mut stream);
+                    if head.starts_with("POST /rest/v1/clipboard_entries") {
+                        assert!(head.contains("on_conflict=id"));
+                        let payload: CloudClipboardEntryPayload =
+                            serde_json::from_slice(&body).unwrap();
+                        pushed_payloads_clone.lock().unwrap().push(payload);
+                        let resp = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with("GET /rest/v1/clipboard_entries") {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            remote_body.len(),
+                            remote_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with("GET /rest/v1/") {
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config = CloudConfig {
+        supabase_url: format!("http://127.0.0.1:{port}"),
+        anon_key: "test-anon-key".to_string(),
+    };
+    let client = CloudClient::new(config);
+
+    let status = SyncWorker::run_sync_cycle(&conn, Some(&client)).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server_handle.join();
+
+    assert!(
+        matches!(status, SyncStatus::Success { .. }),
+        "Sync cycle must succeed: {status:?}"
+    );
+
+    let pushed = pushed_payloads.lock().unwrap();
+    assert_eq!(
+        pushed.len(),
+        2,
+        "Both local text and html entries must push"
+    );
+    let pushed_text = pushed
+        .iter()
+        .find(|p| p.id == local_text.summary.id)
+        .expect("pushed text payload");
+    assert_eq!(pushed_text.user_id.as_deref(), Some("user-clip-1"));
+    assert_eq!(pushed_text.plain_text, "local synced text");
+
+    let pushed_html = pushed
+        .iter()
+        .find(|p| p.id == local_html.summary.id)
+        .expect("pushed html payload");
+    assert_eq!(pushed_html.user_id.as_deref(), Some("user-clip-1"));
+    assert!(pushed_html.html_compressed_b64.is_some());
+
+    let outbox = nite_core::db::crud::fetch_outbox_batch(&conn, 20).unwrap();
+    assert!(
+        outbox.is_empty(),
+        "Clipboard outbox must be drained: {outbox:?}"
+    );
+
+    let pulled_text = get_clipboard_entry(&conn, &remote_text_id)
+        .unwrap()
+        .expect("pulled remote text");
+    assert_eq!(pulled_text.plain_text, "remote synced text");
+
+    let pulled_html = get_clipboard_entry(&conn, &remote_html_id)
+        .unwrap()
+        .expect("pulled remote html");
+    assert_eq!(pulled_html.plain_text, "remote html");
+    assert_eq!(pulled_html.html_content.as_deref(), Some(remote_html_raw));
+    assert!(pulled_html.summary.is_pinned);
+
+    assert_eq!(
+        nite_core::db::crud::get_sync_checkpoint(&conn, "clipboard_entries").unwrap(),
+        remote_html_ts
+    );
+    assert_eq!(clip_manager().get(0).as_deref(), Some("remote html"));
+
+    let mut emitted_ids = Vec::new();
+    while let Ok(ev) = event_rx.try_recv() {
+        assert_eq!(ev.event_type, ClipboardEventType::Added as i32);
+        if let Some(entry) = ev.entry {
+            emitted_ids.push(entry.id);
+        }
+    }
+    assert!(emitted_ids.contains(&remote_text_id));
+    assert!(emitted_ids.contains(&remote_html_id));
+
+    clip_manager().clear();
+    nite_core::cloud::clear_tokens().unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn test_sync_clipboard_image_uploads_and_downloads_storage_blob() {
+    use nite_core::db::crud::clipboard::{
+        ClipboardEntryType, CloudClipboardEntryPayload, NewClipboardEntry, blob_sha256_hex,
+        canonical_content_hash, get_clipboard_entry, load_clipboard_blob_zstd,
+        record_clipboard_entry,
+    };
+    use nite_core::engine::variables::system::clipboard::clip_manager;
+    use std::io::Write;
+
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::hook::tests::mock_keystore::use_mock_keystore();
+    clip_manager().clear();
+
+    let tokens = nite_core::cloud::AuthTokens {
+        access_token: "mock-img-token".to_string(),
+        refresh_token: "mock-img-refresh".to_string(),
+        user_id: "user-img-1".to_string(),
+        expires_at: Some(2000000000),
+    };
+    nite_core::cloud::store_tokens(&tokens).unwrap();
+
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+
+    let local_png = crate::platform::encode_rgba_to_png(2, 2, &[255; 16]).unwrap();
+    let local_img = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::image(
+            local_png.clone(),
+            2,
+            2,
+            Some("mspaint.exe".to_string()),
+            None,
+            "dev-local".to_string(),
+        ),
+    )
+    .unwrap();
+    let local_blob_hash = local_img.summary.blob_hash.clone().unwrap();
+    let (_, _, expected_local_zstd) = load_clipboard_blob_zstd(&conn, &local_blob_hash)
+        .unwrap()
+        .unwrap();
+
+    let remote_png = b"\x89PNG\r\n\x1a\nremote-image-bytes".to_vec();
+    let remote_blob_hash = blob_sha256_hex(&remote_png);
+    let remote_zstd = zstd::bulk::compress(&remote_png, 3).unwrap();
+    let remote_img_id = "00000000-0000-0000-0000-00000000c201".to_string();
+    let remote_ts = nite_core::chrono::DateTime::parse_from_rfc3339("2026-12-01T11:00:00Z")
+        .unwrap()
+        .timestamp();
+
+    let remote_payload = vec![CloudClipboardEntryPayload {
+        user_id: Some("user-img-1".to_string()),
+        id: remote_img_id.clone(),
+        device_id: "dev-remote".to_string(),
+        content_hash: canonical_content_hash(ClipboardEntryType::Image, &remote_png),
+        entry_type: "image".to_string(),
+        plain_text: String::new(),
+        preview_text: String::new(),
+        blob_hash: Some(remote_blob_hash.clone()),
+        html_compressed_b64: None,
+        image_width: Some(4),
+        image_height: Some(4),
+        byte_size: remote_png.len() as i64,
+        source_app: Some("snip.exe".to_string()),
+        source_window_title: None,
+        is_pinned: false,
+        copy_count: 1,
+        last_copied_at: 1796122800000,
+        created_at: 1796122800000,
+        version: 1,
+        is_deleted: false,
+        updated_at: remote_ts,
+    }];
+    let remote_body = serde_json::to_string(&remote_payload).unwrap();
+
+    let expected_upload_path =
+        format!("POST /storage/v1/object/clipboard-blobs/user-img-1/{local_blob_hash}.zst");
+    let expected_download_path =
+        format!("GET /storage/v1/object/clipboard-blobs/user-img-1/{remote_blob_hash}.zst");
+    let request_order = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let request_order_clone = request_order.clone();
+    let uploaded_body = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let uploaded_body_clone = uploaded_body.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_clone = stop.clone();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+
+    let server_handle = std::thread::spawn(move || {
+        while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let (head, body) = read_http_request_full(&mut stream);
+                    let first_line = head.lines().next().unwrap_or_default().to_string();
+                    request_order_clone.lock().unwrap().push(first_line);
+
+                    if head.starts_with(&expected_upload_path) {
+                        assert!(head.to_ascii_lowercase().contains("x-upsert: true"));
+                        *uploaded_body_clone.lock().unwrap() = body;
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"Key\":\"ok\"}";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with("POST /rest/v1/clipboard_entries") {
+                        let resp = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with("GET /rest/v1/clipboard_entries") {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            remote_body.len(),
+                            remote_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with(&expected_download_path) {
+                        let headers = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            remote_zstd.len()
+                        );
+                        let _ = stream.write_all(headers.as_bytes());
+                        let _ = stream.write_all(&remote_zstd);
+                    } else if head.starts_with("GET /rest/v1/") {
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config = CloudConfig {
+        supabase_url: format!("http://127.0.0.1:{port}"),
+        anon_key: "test-anon-key".to_string(),
+    };
+    let client = CloudClient::new(config);
+
+    let status = SyncWorker::run_sync_cycle(&conn, Some(&client)).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server_handle.join();
+
+    assert!(
+        matches!(status, SyncStatus::Success { .. }),
+        "Image sync cycle must succeed: {status:?}"
+    );
+
+    assert_eq!(*uploaded_body.lock().unwrap(), expected_local_zstd);
+
+    let order = request_order.lock().unwrap();
+    let upload_idx = order
+        .iter()
+        .position(|line| line.starts_with("POST /storage/v1/object/clipboard-blobs/"))
+        .expect("storage upload must happen");
+    let upsert_idx = order
+        .iter()
+        .position(|line| line.starts_with("POST /rest/v1/clipboard_entries"))
+        .expect("clipboard_entries upsert must happen");
+    assert!(
+        upload_idx < upsert_idx,
+        "Image Storage blob must upload BEFORE clipboard_entries PostgREST upsert: {order:?}"
+    );
+
+    let outbox = nite_core::db::crud::fetch_outbox_batch(&conn, 10).unwrap();
+    assert!(outbox.is_empty());
+
+    let pulled_img = get_clipboard_entry(&conn, &remote_img_id)
+        .unwrap()
+        .expect("pulled remote image entry");
+    assert_eq!(
+        pulled_img.image_png_bytes.as_deref(),
+        Some(remote_png.as_slice())
+    );
+    assert_eq!(pulled_img.summary.image_width, Some(4));
+    assert_eq!(pulled_img.summary.image_height, Some(4));
+    assert_eq!(
+        nite_core::db::crud::get_sync_checkpoint(&conn, "clipboard_entries").unwrap(),
+        remote_ts
+    );
+
+    clip_manager().clear();
+    nite_core::cloud::clear_tokens().unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn test_sync_clipboard_pull_holds_checkpoint_on_storage_download_error() {
+    use nite_core::db::crud::clipboard::{
+        ClipboardEntryType, CloudClipboardEntryPayload, blob_sha256_hex, canonical_content_hash,
+        get_clipboard_entry,
+    };
+    use nite_core::engine::variables::system::clipboard::clip_manager;
+    use std::io::Write;
+
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::hook::tests::mock_keystore::use_mock_keystore();
+    clip_manager().clear();
+
+    let tokens = nite_core::cloud::AuthTokens {
+        access_token: "mock-hold-token".to_string(),
+        refresh_token: "mock-hold-refresh".to_string(),
+        user_id: "user-hold-1".to_string(),
+        expires_at: Some(2000000000),
+    };
+    nite_core::cloud::store_tokens(&tokens).unwrap();
+
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+
+    let remote_png = b"\x89PNG\r\n\x1a\nretry-after-503".to_vec();
+    let remote_blob_hash = blob_sha256_hex(&remote_png);
+    let remote_zstd = zstd::bulk::compress(&remote_png, 3).unwrap();
+    let remote_text_id = "00000000-0000-0000-0000-00000000c301".to_string();
+    let remote_img_id = "00000000-0000-0000-0000-00000000c302".to_string();
+    let ts_text = nite_core::chrono::DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z")
+        .unwrap()
+        .timestamp();
+    let ts_img = nite_core::chrono::DateTime::parse_from_rfc3339("2026-12-01T12:05:00Z")
+        .unwrap()
+        .timestamp();
+
+    let remote_items = vec![
+        CloudClipboardEntryPayload {
+            user_id: Some("user-hold-1".to_string()),
+            id: remote_text_id.clone(),
+            device_id: "dev-remote".to_string(),
+            content_hash: canonical_content_hash(ClipboardEntryType::Text, b"first item"),
+            entry_type: "text".to_string(),
+            plain_text: "first item".to_string(),
+            preview_text: "first item".to_string(),
+            blob_hash: None,
+            html_compressed_b64: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 10,
+            source_app: None,
+            source_window_title: None,
+            is_pinned: false,
+            copy_count: 1,
+            last_copied_at: 1796126400000,
+            created_at: 1796126400000,
+            version: 1,
+            is_deleted: false,
+            updated_at: ts_text,
+        },
+        CloudClipboardEntryPayload {
+            user_id: Some("user-hold-1".to_string()),
+            id: remote_img_id.clone(),
+            device_id: "dev-remote".to_string(),
+            content_hash: canonical_content_hash(ClipboardEntryType::Image, &remote_png),
+            entry_type: "image".to_string(),
+            plain_text: String::new(),
+            preview_text: String::new(),
+            blob_hash: Some(remote_blob_hash.clone()),
+            html_compressed_b64: None,
+            image_width: Some(3),
+            image_height: Some(3),
+            byte_size: remote_png.len() as i64,
+            source_app: None,
+            source_window_title: None,
+            is_pinned: false,
+            copy_count: 1,
+            last_copied_at: 1796126700000,
+            created_at: 1796126700000,
+            version: 1,
+            is_deleted: false,
+            updated_at: ts_img,
+        },
+    ];
+    let remote_body = serde_json::to_string(&remote_items).unwrap();
+
+    let expected_download_path =
+        format!("GET /storage/v1/object/clipboard-blobs/user-hold-1/{remote_blob_hash}.zst");
+    let fail_storage = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let fail_storage_clone = fail_storage.clone();
+    let clip_queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let clip_queries_clone = clip_queries.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_clone = stop.clone();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+
+    let server_handle = std::thread::spawn(move || {
+        while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let (head, _body) = read_http_request_full(&mut stream);
+                    if head.starts_with("GET /rest/v1/clipboard_entries") {
+                        clip_queries_clone
+                            .lock()
+                            .unwrap()
+                            .push(head.lines().next().unwrap_or_default().to_string());
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            remote_body.len(),
+                            remote_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with(&expected_download_path) {
+                        if fail_storage_clone.load(std::sync::atomic::Ordering::SeqCst) {
+                            let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\ntry-later-1";
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let headers = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                remote_zstd.len()
+                            );
+                            let _ = stream.write_all(headers.as_bytes());
+                            let _ = stream.write_all(&remote_zstd);
+                        }
+                    } else if head.starts_with("GET /rest/v1/") {
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config = CloudConfig {
+        supabase_url: format!("http://127.0.0.1:{port}"),
+        anon_key: "test-anon-key".to_string(),
+    };
+    let client = CloudClient::new(config);
+
+    // Cycle 1: storage download returns 503 -> must fail and keep checkpoint at 0
+    let status1 = SyncWorker::run_sync_cycle(&conn, Some(&client)).await;
+    assert!(
+        matches!(status1, SyncStatus::Error(ref msg) if msg.contains("503")),
+        "Expected 503 SyncStatus::Error, got: {status1:?}"
+    );
+    assert_eq!(
+        nite_core::db::crud::get_sync_checkpoint(&conn, "clipboard_entries").unwrap(),
+        0,
+        "Checkpoint must NOT advance when blob download fails"
+    );
+    assert!(
+        get_clipboard_entry(&conn, &remote_img_id)
+            .unwrap()
+            .is_none(),
+        "Image entry must not be persisted without verified blob"
+    );
+
+    // Cycle 2: storage recovers -> retry uses checkpoint 0, succeeds, and advances checkpoint
+    fail_storage.store(false, std::sync::atomic::Ordering::SeqCst);
+    let status2 = SyncWorker::run_sync_cycle(&conn, Some(&client)).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server_handle.join();
+
+    assert!(
+        matches!(status2, SyncStatus::Success { .. }),
+        "Retry cycle must succeed after storage recovers: {status2:?}"
+    );
+    let queries = clip_queries.lock().unwrap();
+    assert_eq!(queries.len(), 2);
+    assert!(
+        queries[1].contains("updated_at=gt.1970-01-01T00%3A00%3A00Z")
+            || queries[1].contains("updated_at=gt.1970-01-01T00:00:00Z"),
+        "Retry query must still start from held checkpoint 0: {}",
+        queries[1]
+    );
+    assert_eq!(
+        nite_core::db::crud::get_sync_checkpoint(&conn, "clipboard_entries").unwrap(),
+        ts_img
+    );
+    assert!(
+        get_clipboard_entry(&conn, &remote_text_id)
+            .unwrap()
+            .is_some()
+    );
+    let pulled_img = get_clipboard_entry(&conn, &remote_img_id)
+        .unwrap()
+        .expect("image entry must succeed on retry");
+    assert_eq!(
+        pulled_img.image_png_bytes.as_deref(),
+        Some(remote_png.as_slice())
+    );
+
+    clip_manager().clear();
+    nite_core::cloud::clear_tokens().unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn test_sync_clipboard_backfill_gc_remote_delete_and_merge() {
+    use nite_core::db::crud::clipboard::{
+        ClipboardEntryType, CloudClipboardEntryPayload, NewClipboardEntry, canonical_content_hash,
+        get_clipboard_entry, now_unix_ms, record_clipboard_entry,
+    };
+    use nite_core::engine::variables::system::clipboard::clip_manager;
+    use nite_core::rpc::ClipboardEventType;
+    use std::io::Write;
+
+    let _lock = crate::hook::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::hook::tests::mock_keystore::use_mock_keystore();
+    clip_manager().clear();
+
+    let tokens = nite_core::cloud::AuthTokens {
+        access_token: "mock-edge-token".to_string(),
+        refresh_token: "mock-edge-refresh".to_string(),
+        user_id: "user-edge-1".to_string(),
+        expires_at: Some(2000000000),
+    };
+    nite_core::cloud::store_tokens(&tokens).unwrap();
+
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+
+    // 1. Seed an old 35-day tombstoned row (should be GC'd) and an untracked active row (should be backfilled)
+    let untracked_id = "00000000-0000-0000-0000-00000000a001";
+    let old_tomb_id = "00000000-0000-0000-0000-00000000a002";
+    let dup_local_id = "00000000-0000-0000-0000-00000000ffff";
+    let dup_remote_id = "00000000-0000-0000-0000-000000000001";
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let now_ms = now_unix_ms();
+
+    conn.execute(
+        "INSERT INTO clipboard_entries (
+            id, content_hash, entry_type, plain_text, preview_text, byte_size,
+            device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at, version, is_deleted
+        ) VALUES (?1, ?2, 'text', 'untracked clip', 'untracked clip', 14, 'dev-a', 0, 1, ?3, ?3, ?4, 1, 0)",
+        rusqlite::params![
+            untracked_id,
+            canonical_content_hash(ClipboardEntryType::Text, b"untracked clip"),
+            now_ms,
+            now_sec
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_entries (
+            id, content_hash, entry_type, plain_text, preview_text, byte_size,
+            device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at, version, is_deleted
+        ) VALUES (?1, 'old-tomb-hash', 'text', '', '', 0, 'dev-a', 0, 1, 1000, 1000, ?2, 2, 1)",
+        rusqlite::params![old_tomb_id, now_sec - (35 * 86400)],
+    )
+    .unwrap();
+
+    // 2. Also insert an active local row that will be tombstoned remotely AND one that merges with smaller remote ID
+    let to_delete_id = "00000000-0000-0000-0000-00000000b001";
+    conn.execute(
+        "INSERT INTO clipboard_entries (
+            id, content_hash, entry_type, plain_text, preview_text, byte_size,
+            device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at, version, is_deleted
+        ) VALUES (?1, ?2, 'text', 'soon deleted', 'soon deleted', 12, 'dev-a', 0, 1, ?3, ?3, ?4, 1, 0)",
+        rusqlite::params![
+            to_delete_id,
+            canonical_content_hash(ClipboardEntryType::Text, b"soon deleted"),
+            now_ms + 1,
+            now_sec
+        ],
+    )
+    .unwrap();
+
+    // Insert dup_local_id via record_clipboard_entry and clear its outbox so only untracked backfill pushes
+    let dup_hash = canonical_content_hash(ClipboardEntryType::Text, b"duplicate text");
+    conn.execute(
+        "INSERT INTO clipboard_entries (
+            id, content_hash, entry_type, plain_text, preview_text, byte_size,
+            device_id, is_pinned, copy_count, last_copied_at, created_at, updated_at, version, is_deleted
+        ) VALUES (?1, ?2, 'text', 'duplicate text', 'duplicate text', 14, 'dev-a', 0, 1, ?3, ?3, ?4, 1, 0)",
+        rusqlite::params![dup_local_id, dup_hash, now_ms + 2, now_sec],
+    )
+    .unwrap();
+
+    // Pre-mark dup_local_id & to_delete_id? Actually backfill will enqueue all 3 untracked rows + old_tomb_id?
+    // Wait: old_tomb_id is purged BEFORE outbox drain, so its outbox entry returns Ok(None) and cleans itself up!
+    // Let's also record a normal entry just to verify normal outbox entries still work alongside backfill.
+    let _extra = record_clipboard_entry(
+        &conn,
+        NewClipboardEntry::text("normal clip".into(), None, None, "dev-a".into()),
+    )
+    .unwrap();
+
+    let remote_ts = nite_core::chrono::DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
+        .unwrap()
+        .timestamp();
+    let remote_items = vec![
+        CloudClipboardEntryPayload {
+            user_id: Some("user-edge-1".to_string()),
+            id: to_delete_id.to_string(),
+            device_id: "dev-b".to_string(),
+            content_hash: canonical_content_hash(ClipboardEntryType::Text, b"soon deleted"),
+            entry_type: "text".to_string(),
+            plain_text: String::new(),
+            preview_text: String::new(),
+            blob_hash: None,
+            html_compressed_b64: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 0,
+            source_app: None,
+            source_window_title: None,
+            is_pinned: false,
+            copy_count: 1,
+            last_copied_at: now_ms + 1,
+            created_at: now_ms + 1,
+            version: 2,
+            is_deleted: true,
+            updated_at: remote_ts,
+        },
+        CloudClipboardEntryPayload {
+            user_id: Some("user-edge-1".to_string()),
+            id: dup_remote_id.to_string(),
+            device_id: "dev-b".to_string(),
+            content_hash: dup_hash,
+            entry_type: "text".to_string(),
+            plain_text: "duplicate text".to_string(),
+            preview_text: "duplicate text".to_string(),
+            blob_hash: None,
+            html_compressed_b64: None,
+            image_width: None,
+            image_height: None,
+            byte_size: 14,
+            source_app: None,
+            source_window_title: None,
+            is_pinned: true,
+            copy_count: 2,
+            last_copied_at: now_ms + 500,
+            created_at: now_ms + 2,
+            version: 2,
+            is_deleted: false,
+            updated_at: remote_ts,
+        },
+    ];
+    let remote_body = serde_json::to_string(&remote_items).unwrap();
+
+    let mut event_rx = crate::services::clipboard_history::clipboard_event_sender().subscribe();
+    let pushed_ids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let pushed_ids_clone = pushed_ids.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_clone = stop.clone();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+
+    let server_handle = std::thread::spawn(move || {
+        while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let (head, body) = read_http_request_full(&mut stream);
+                    if head.starts_with("POST /rest/v1/clipboard_entries") {
+                        let payload: CloudClipboardEntryPayload =
+                            serde_json::from_slice(&body).unwrap();
+                        pushed_ids_clone.lock().unwrap().push(payload.id);
+                        let resp = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with("GET /rest/v1/clipboard_entries") {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            remote_body.len(),
+                            remote_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if head.starts_with("GET /rest/v1/") {
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config = CloudConfig {
+        supabase_url: format!("http://127.0.0.1:{port}"),
+        anon_key: "test-anon-key".to_string(),
+    };
+    let client = CloudClient::new(config);
+
+    let status = SyncWorker::run_sync_cycle(&conn, Some(&client)).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server_handle.join();
+
+    assert!(
+        matches!(status, SyncStatus::Success { .. }),
+        "Edge case sync cycle must succeed: {status:?}"
+    );
+
+    assert_eq!(
+        nite_core::db::crud::get_sync_checkpoint(&conn, "clipboard_entries_backfilled_v1").unwrap(),
+        1
+    );
+    assert!(
+        pushed_ids
+            .lock()
+            .unwrap()
+            .contains(&untracked_id.to_string())
+    );
+
+    // 35-day tombstone must be purged from SQLite
+    let old_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM clipboard_entries WHERE id = ?1)",
+            [old_tomb_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!old_exists, "35-day clipboard tombstone must be purged");
+
+    // Remote delete & duplicate merge reflected in DB
+    assert!(get_clipboard_entry(&conn, to_delete_id).unwrap().is_none());
+    assert!(get_clipboard_entry(&conn, dup_local_id).unwrap().is_none());
+    let survivor = get_clipboard_entry(&conn, dup_remote_id)
+        .unwrap()
+        .expect("smaller ID remote duplicate must survive");
+    assert!(survivor.summary.is_pinned);
+
+    // Events: Deleted(to_delete_id), Deleted(dup_local_id), Added(dup_remote_id)
+    let mut events = Vec::new();
+    while let Ok(ev) = event_rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(events.iter().any(|ev| {
+        ev.event_type == ClipboardEventType::Deleted as i32 && ev.deleted_id == to_delete_id
+    }));
+    assert!(events.iter().any(|ev| {
+        ev.event_type == ClipboardEventType::Deleted as i32 && ev.deleted_id == dup_local_id
+    }));
+    assert!(events.iter().any(|ev| {
+        ev.event_type == ClipboardEventType::Added as i32
+            && ev.entry.as_ref().is_some_and(|e| e.id == dup_remote_id)
+    }));
+
+    clip_manager().clear();
+    nite_core::cloud::clear_tokens().unwrap();
 }
