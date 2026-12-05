@@ -69,25 +69,28 @@ async fn handle_clipboard_outbox_http(
         Ok(r) => {
             let status = r.status();
             let text = r.text().await.unwrap_or_default();
-            if let Some(err_status) = SyncWorker::handle_outbox_failure(conn, entry, status, &text)
-            {
-                return Err(err_status);
-            }
-            Ok(false)
+            SyncWorker::handle_outbox_failure(conn, entry, status, &text).map_or(Ok(false), Err)
         }
-        Err(e) => {
-            if let Some(err_status) = SyncWorker::handle_outbox_network_error(conn, entry, &e) {
-                return Err(err_status);
-            }
-            Ok(false)
-        }
+        Err(e) => SyncWorker::handle_outbox_network_error(conn, entry, &e).map_or(Ok(false), Err),
     }
+}
+
+fn drop_unrecoverable_outbox(
+    conn: &rusqlite::Connection,
+    entry: &OutboxEntry,
+    blob_hash: Option<&str>,
+    reason: &str,
+) -> bool {
+    tracing::warn!(entry_id = %entry.entity_id, blob_hash = ?blob_hash, "{reason}");
+    let _ = nite_core::db::crud::delete_outbox_entry(conn, entry.id);
+    false
 }
 
 /// Uploads the zstd-compressed image blob before metadata upsert when pushing an active image.
 ///
 /// Returns `Ok(true)` to proceed with metadata upsert, `Ok(false)` if the outbox entry was
-/// dropped on a fatal 4xx error, or `Err(SyncStatus::Error)` on retryable failure.
+/// dropped (missing/invalid blob or fatal 4xx error), or `Err(SyncStatus::Error)` on retryable
+/// failure.
 async fn upload_image_blob_if_needed(
     conn: &rusqlite::Connection,
     client: &CloudClient,
@@ -98,19 +101,28 @@ async fn upload_image_blob_if_needed(
     if payload.is_deleted || !payload.entry_type.eq_ignore_ascii_case("image") {
         return Ok(true);
     }
-    let Some(ref blob_hash) = payload.blob_hash else {
-        return Ok(true);
+    let Some(blob_hash) = payload
+        .blob_hash
+        .as_deref()
+        .filter(|h| is_valid_sha256_hex(h))
+    else {
+        return Ok(drop_unrecoverable_outbox(
+            conn,
+            entry,
+            payload.blob_hash.as_deref(),
+            "Missing or invalid blob_hash for active image outbox entry; dropping outbox row",
+        ));
     };
 
     let zstd_bytes = match load_clipboard_blob_zstd(conn, blob_hash) {
         Ok(Some((_, _, bytes))) => bytes,
         Ok(None) => {
-            tracing::warn!(
-                entry_id = %entry.entity_id,
-                blob_hash = %blob_hash,
-                "Missing local clipboard image blob during outbox push"
-            );
-            return Ok(true);
+            return Ok(drop_unrecoverable_outbox(
+                conn,
+                entry,
+                Some(blob_hash),
+                "Missing local clipboard image blob during outbox push; dropping outbox row",
+            ));
         }
         Err(e) => {
             let msg = format!("Blob read error: {e}");
@@ -135,67 +147,115 @@ async fn upload_image_blob_if_needed(
     handle_clipboard_outbox_http(conn, entry, upload_res).await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PullWatermark {
+    persisted_cp: i64,
+    prev_strict_ts: i64,
+    max_ts: i64,
+}
+
+impl PullWatermark {
+    fn new(persisted_cp: i64) -> Self {
+        Self {
+            persisted_cp,
+            prev_strict_ts: persisted_cp,
+            max_ts: persisted_cp,
+        }
+    }
+
+    fn observe(&mut self, effective_ts: i64) {
+        if effective_ts > 0 && to_micros(effective_ts) > to_micros(self.max_ts) {
+            self.prev_strict_ts = self.max_ts;
+            self.max_ts = advance_timestamp(self.max_ts, effective_ts);
+        }
+    }
+
+    fn checkpoint_to_persist(&self, has_more_pages: bool) -> Option<i64> {
+        let candidate = if has_more_pages {
+            self.prev_strict_ts
+        } else {
+            self.max_ts
+        };
+        (to_micros(candidate) > to_micros(self.persisted_cp)).then_some(candidate)
+    }
+
+    fn persist_if_advanced(&mut self, conn: &rusqlite::Connection, has_more_pages: bool) {
+        let Some(safe_checkpoint) = self.checkpoint_to_persist(has_more_pages) else {
+            return;
+        };
+        match nite_core::db::crud::set_sync_checkpoint(conn, "clipboard_entries", safe_checkpoint) {
+            Ok(()) => self.persisted_cp = safe_checkpoint,
+            Err(e) => tracing::warn!("Failed to set clipboard_entries sync checkpoint: {e}"),
+        }
+    }
+}
+
+enum BlobFetchOutcome {
+    NotRequired,
+    PresentLocally,
+    Downloaded(Vec<u8>),
+    PermanentlyMissing,
+}
+
+async fn fetch_clipboard_page(
+    client: &CloudClient,
+    query: &str,
+    tokens: &mut AuthTokens,
+) -> Result<Vec<serde_json::Value>, SyncStatus> {
+    let res = client
+        .postgrest_get(query, tokens)
+        .await
+        .map_err(|e| SyncStatus::Error(format!("Network error pulling clipboard entries: {e}")))?;
+    if !res.status().is_success() {
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        return Err(SyncStatus::Error(format!(
+            "Failed to pull clipboard entries ({status}): {text}"
+        )));
+    }
+    let text = res.text().await.map_err(|e| {
+        SyncStatus::Error(format!("Failed to read clipboard entries response: {e}"))
+    })?;
+    serde_json::from_str(&text).map_err(|e| {
+        SyncStatus::Error(format!(
+            "Failed to parse remote clipboard entries JSON: {e}"
+        ))
+    })
+}
+
 /// Pulls remote `clipboard_entries` pages since the saved watermark, downloads missing image
-/// blobs with per-page fail-safe checkpointing, hydrates `ClipManager`, and broadcasts events.
+/// blobs with boundary-safe per-page checkpointing, hydrates `ClipManager`, and broadcasts events.
 pub(crate) async fn sync_pull_clipboard_entries(
     conn: &rusqlite::Connection,
     client: &CloudClient,
     tokens: &mut AuthTokens,
 ) -> Result<usize, SyncStatus> {
+    let (mut pulled, mut events) = (0usize, Vec::new());
+    let res = pull_clipboard_pages(conn, client, tokens, &mut pulled, &mut events).await;
+    flush_clipboard_ui_updates(conn, pulled, events);
+    res?;
+    Ok(pulled)
+}
+
+async fn pull_clipboard_pages(
+    conn: &rusqlite::Connection,
+    client: &CloudClient,
+    tokens: &mut AuthTokens,
+    pulled_clipboard: &mut usize,
+    pending_events: &mut Vec<ClipboardEvent>,
+) -> Result<(), SyncStatus> {
     let last_cp = nite_core::db::crud::get_sync_checkpoint(conn, "clipboard_entries").unwrap_or(0);
     let rfc3339_cp = CloudClient::format_rfc3339_timestamp(last_cp);
-    let mut checkpoint = last_cp;
+    let mut watermark = PullWatermark::new(last_cp);
     let mut offset: usize = 0;
-    let mut pulled_clipboard: usize = 0;
-    let mut pending_events: Vec<ClipboardEvent> = Vec::new();
 
     loop {
         let query = format!(
-            "clipboard_entries?updated_at=gt.{rfc3339_cp}&order=updated_at.asc&limit={PULL_PAGE_SIZE}&offset={offset}"
+            "clipboard_entries?updated_at=gt.{rfc3339_cp}&order=updated_at.asc,id.asc&limit={PULL_PAGE_SIZE}&offset={offset}"
         );
-        let pull_res = client.postgrest_get(&query, tokens).await;
-
-        let res = match pull_res {
-            Ok(r) => r,
-            Err(e) => {
-                flush_clipboard_ui_updates(conn, pulled_clipboard, pending_events);
-                return Err(SyncStatus::Error(format!(
-                    "Network error pulling clipboard entries: {e}"
-                )));
-            }
-        };
-
-        if !res.status().is_success() {
-            let status = res.status();
-            let text = res.text().await.unwrap_or_default();
-            flush_clipboard_ui_updates(conn, pulled_clipboard, pending_events);
-            return Err(SyncStatus::Error(format!(
-                "Failed to pull clipboard entries ({status}): {text}"
-            )));
-        }
-
-        let text = match res.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                flush_clipboard_ui_updates(conn, pulled_clipboard, pending_events);
-                return Err(SyncStatus::Error(format!(
-                    "Failed to read clipboard entries response: {e}"
-                )));
-            }
-        };
-
-        let items: Vec<serde_json::Value> = match serde_json::from_str(&text) {
-            Ok(v) => v,
-            Err(e) => {
-                flush_clipboard_ui_updates(conn, pulled_clipboard, pending_events);
-                return Err(SyncStatus::Error(format!(
-                    "Failed to parse remote clipboard entries JSON array: {e}"
-                )));
-            }
-        };
-
+        let items = fetch_clipboard_page(client, &query, tokens).await?;
         let count = items.len();
-        let mut page_max_ts = checkpoint;
+        let has_more_pages = count == PULL_PAGE_SIZE;
 
         for item in items {
             let item_updated_at = extract_raw_updated_at(&item);
@@ -203,66 +263,52 @@ pub(crate) async fn sync_pull_clipboard_entries(
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!("Skipping malformed remote clipboard entry: {e}");
-                    page_max_ts = advance_timestamp(page_max_ts, item_updated_at);
+                    watermark.observe(item_updated_at);
                     continue;
                 }
             };
+            let effective_ts = advance_timestamp(item_updated_at, payload.updated_at);
 
             let downloaded_zstd =
-                match fetch_missing_image_blob(conn, client, &payload, tokens).await {
-                    Ok(bytes) => bytes,
-                    Err(err_status) => {
-                        flush_clipboard_ui_updates(conn, pulled_clipboard, pending_events);
-                        return Err(err_status);
+                match fetch_missing_image_blob(conn, client, &payload, tokens).await? {
+                    BlobFetchOutcome::NotRequired | BlobFetchOutcome::PresentLocally => None,
+                    BlobFetchOutcome::Downloaded(bytes) => Some(bytes),
+                    BlobFetchOutcome::PermanentlyMissing => {
+                        watermark.observe(effective_ts);
+                        continue;
                     }
                 };
 
             let pre_existing_dup_id = find_pre_existing_duplicate_id(conn, &payload);
             let outcome =
-                match reconcile_cloud_clipboard_entry(conn, &payload, downloaded_zstd.as_deref()) {
-                    Ok(o) => o,
-                    Err(e) => {
-                        flush_clipboard_ui_updates(conn, pulled_clipboard, pending_events);
-                        return Err(SyncStatus::Error(format!(
+                reconcile_cloud_clipboard_entry(conn, &payload, downloaded_zstd.as_deref())
+                    .map_err(|e| {
+                        SyncStatus::Error(format!(
                             "Failed to reconcile clipboard entry {}: {e}",
                             payload.id
-                        )));
-                    }
-                };
+                        ))
+                    })?;
 
             if collect_reconcile_events(
                 conn,
                 &payload,
                 outcome,
                 pre_existing_dup_id,
-                &mut pending_events,
+                pending_events,
             ) {
-                pulled_clipboard += 1;
+                *pulled_clipboard += 1;
             }
-
-            let effective_ts = advance_timestamp(item_updated_at, payload.updated_at);
-            page_max_ts = advance_timestamp(page_max_ts, effective_ts);
+            watermark.observe(effective_ts);
         }
 
-        // Only advance watermark after every item on this page reconciled cleanly.
-        if page_max_ts > checkpoint {
-            if let Err(e) =
-                nite_core::db::crud::set_sync_checkpoint(conn, "clipboard_entries", page_max_ts)
-            {
-                tracing::warn!("Failed to set clipboard_entries sync checkpoint: {e}");
-            } else {
-                checkpoint = page_max_ts;
-            }
-        }
+        // Only commit timestamps strictly finished before any boundary ties on the next page.
+        watermark.persist_if_advanced(conn, has_more_pages);
 
-        if count < PULL_PAGE_SIZE {
-            break;
+        if !has_more_pages {
+            return Ok(());
         }
         offset += count;
     }
-
-    flush_clipboard_ui_updates(conn, pulled_clipboard, pending_events);
-    Ok(pulled_clipboard)
 }
 
 async fn fetch_missing_image_blob(
@@ -270,22 +316,22 @@ async fn fetch_missing_image_blob(
     client: &CloudClient,
     payload: &CloudClipboardEntryPayload,
     tokens: &mut AuthTokens,
-) -> Result<Option<Vec<u8>>, SyncStatus> {
+) -> Result<BlobFetchOutcome, SyncStatus> {
     if payload.is_deleted || !payload.entry_type.eq_ignore_ascii_case("image") {
-        return Ok(None);
+        return Ok(BlobFetchOutcome::NotRequired);
     }
 
     let Some(blob_hash) = payload
         .blob_hash
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| is_valid_sha256_hex(s))
     else {
-        return Ok(None);
+        tracing::warn!(entry_id = %payload.id, blob_hash = ?payload.blob_hash, "Skipping remote clipboard image with missing or invalid blob_hash");
+        return Ok(BlobFetchOutcome::PermanentlyMissing);
     };
 
     if local_clipboard_blob_exists(conn, blob_hash) {
-        return Ok(None);
+        return Ok(BlobFetchOutcome::PresentLocally);
     }
 
     let object_path = format!("{}/{}.zst", tokens.user_id, blob_hash);
@@ -293,25 +339,26 @@ async fn fetch_missing_image_blob(
         .storage_download_object("clipboard-blobs", &object_path, tokens)
         .await
         .map_err(|e| {
-            SyncStatus::Error(format!(
-                "Network error downloading clipboard image blob {blob_hash}: {e}"
-            ))
+            SyncStatus::Error(format!("Network error downloading blob {blob_hash}: {e}"))
         })?;
 
     if !res.status().is_success() {
         let status = res.status();
         let text = res.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::BAD_REQUEST {
+            tracing::warn!(entry_id = %payload.id, %blob_hash, %status, body = %text, "Skipping remote clipboard image whose Storage blob is permanently missing");
+            return Ok(BlobFetchOutcome::PermanentlyMissing);
+        }
         return Err(SyncStatus::Error(format!(
             "Failed to download clipboard image blob {blob_hash} ({status}): {text}"
         )));
     }
 
-    let bytes = res.bytes().await.map_err(|e| {
-        SyncStatus::Error(format!(
-            "Failed to read clipboard image blob {blob_hash}: {e}"
-        ))
-    })?;
-    Ok(Some(bytes.to_vec()))
+    let bytes = res
+        .bytes()
+        .await
+        .map_err(|e| SyncStatus::Error(format!("Failed to read blob {blob_hash}: {e}")))?;
+    Ok(BlobFetchOutcome::Downloaded(bytes.to_vec()))
 }
 
 fn local_clipboard_blob_exists(conn: &rusqlite::Connection, hash: &str) -> bool {
@@ -452,6 +499,10 @@ fn to_micros(ts: i64) -> i64 {
     }
 }
 
+fn is_valid_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn advance_timestamp(current_max: i64, candidate: i64) -> i64 {
     if candidate <= 0 {
         return current_max;
@@ -459,11 +510,88 @@ fn advance_timestamp(current_max: i64, candidate: i64) -> i64 {
     if current_max <= 0 {
         return candidate;
     }
-    let current_is_micros = current_max > MICROS_THRESHOLD;
-    let candidate_is_micros = candidate > MICROS_THRESHOLD;
-    if current_is_micros || candidate_is_micros {
+    if current_max > MILLIS_THRESHOLD || candidate > MILLIS_THRESHOLD {
         to_micros(current_max).max(to_micros(candidate))
     } else {
         current_max.max(candidate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_advance_timestamp_normalizes_millis_micros_secs_and_non_positive() {
+        const S: i64 = 1_700_000_000;
+        const OLD_MS: i64 = 1_600_000_000_500;
+        const MS: i64 = 1_700_000_000_500;
+        const US: i64 = 1_700_000_000_123_456;
+        let cases = [
+            (0, 0, 0),
+            (S, 0, S),
+            (S, -10, S),
+            (-5, S, S),
+            (S, S + 10, S + 10),
+            (S, OLD_MS, S * 1_000_000),
+            (MS, S + 1, (S + 1) * 1_000_000),
+            (S, MS, MS * 1_000),
+            (S, US, US),
+            (US, S + 1, (S + 1) * 1_000_000),
+            (MS, US + 476_544, US + 476_544),
+            (MS + 200, US + 476_544, (MS + 200) * 1_000),
+        ];
+        for (current, candidate, expected) in cases {
+            assert_eq!(advance_timestamp(current, candidate), expected);
+        }
+    }
+
+    #[test]
+    fn test_pull_watermark_page_boundaries_and_unit_progression() {
+        let mut wm = PullWatermark::new(100);
+        wm.observe(200);
+        wm.observe(300);
+        wm.observe(300);
+        assert_eq!(wm.checkpoint_to_persist(true), Some(200));
+        wm.persisted_cp = 200;
+        wm.observe(300);
+        assert_eq!(wm.checkpoint_to_persist(true), None);
+        assert_eq!(wm.checkpoint_to_persist(false), Some(300));
+
+        let mut tied = PullWatermark::new(100);
+        tied.observe(200);
+        tied.observe(200);
+        assert_eq!(tied.checkpoint_to_persist(true), None);
+        assert_eq!(tied.checkpoint_to_persist(false), Some(200));
+
+        let (sec, us, next_sec) = (1_700_000_000, 1_700_000_000_123_456, 1_700_000_001);
+        let mut mixed = PullWatermark::new(sec);
+        mixed.observe(us);
+        assert_eq!(mixed.checkpoint_to_persist(true), None);
+        mixed.observe(next_sec);
+        assert_eq!(mixed.checkpoint_to_persist(true), Some(us));
+        mixed.persisted_cp = us;
+        assert_eq!(
+            mixed.checkpoint_to_persist(false),
+            Some(next_sec * 1_000_000)
+        );
+    }
+
+    #[test]
+    fn test_is_valid_sha256_hex() {
+        let a63 = "a".repeat(63);
+        let mixed = "0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdef0123";
+        assert!(is_valid_sha256_hex(&format!("{a63}a")));
+        assert!(is_valid_sha256_hex(mixed));
+        for bad in [
+            String::new(),
+            a63.clone(),
+            format!("{a63}aa"),
+            format!("{a63}g"),
+            format!("../{}", "a".repeat(61)),
+            format!("{a63} "),
+        ] {
+            assert!(!is_valid_sha256_hex(&bad), "should reject {bad:?}");
+        }
     }
 }
